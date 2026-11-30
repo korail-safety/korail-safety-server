@@ -1,11 +1,13 @@
-from app.core import storage
+from datetime import UTC, datetime
+
 from fastapi import APIRouter, Depends, HTTPException
-from datetime import datetime, UTC
+
+from app.ai.schemas import CamelModel
 from app.api.deps import DbSession, verify_internal_token
+from app.core import storage
+from app.models.enums import VideoStage
 from app.models.job import Job, JobStatus
 from app.models.video import Video
-from app.models.enums import VideoStage
-from app.ai.schemas import CamelModel
 
 router = APIRouter(prefix="/internal", tags=["internal"], dependencies=[Depends(verify_internal_token)])
 
@@ -36,6 +38,11 @@ class UploadUrlRequest(CamelModel):
     index: int
     content_type: str
 
+class StepUpdatePayload(CamelModel):
+    generation_id: int
+    step: str
+    progress: int | None = None
+
 @router.post("/generation/upload-url")
 def issue_scene_upload_url(payload: UploadUrlRequest, db: DbSession):
     job = db.get(Job, payload.generation_id)
@@ -52,6 +59,17 @@ def issue_scene_upload_url(payload: UploadUrlRequest, db: DbSession):
         "key": key,
     }
 
+@router.post("/generation/step")
+def report_generation_step(payload: StepUpdatePayload, db: DbSession):
+    job = db.get(Job, payload.generation_id)
+    if job is None:
+        raise HTTPException(404, "job not found")
+    job.step = payload.step
+    if payload.progress is not None:
+        job.progress = payload.progress
+    db.commit()
+    return {"ok": True}
+
 class DownloadUrlRequest(CamelModel):
     key: str
 
@@ -60,10 +78,10 @@ def issue_scene_download_url(payload: DownloadUrlRequest):
     if not payload.key.startswith("scenes/"):
         raise HTTPException(400, "invalid key")
 
-    download_url = storage.presigned_url(payload.key, expires_in=300)
+    download_url = storage.presigned_url(payload.key, expires_in=3600)
     return {
         "downloadUrl": download_url,
-        "expiresInSeconds": 300,
+        "expiresInSeconds": 3600,
     }
 
 class SceneResultPayload(CamelModel):
@@ -86,6 +104,7 @@ def generation_callback(payload: GenerationCallbackPayload, db: DbSession):
     video = db.get(Video, job.video_id)
     if payload.status == "COMPLETED":
         job.status = JobStatus.COMPLETED
+        job.error_code = None          # ← 추가: 이전 실패 기록 지우기
         video.stage = VideoStage.COMPLETED
         video.video_key = payload.video_key
         video.duration_sec = payload.duration_sec

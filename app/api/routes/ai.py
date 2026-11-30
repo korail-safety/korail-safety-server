@@ -1,13 +1,13 @@
 from datetime import UTC, datetime
 from uuid import UUID
 
-import httpx                                              # ← 새로 추가 (fastapi/sqlalchemy 밑, import 줄 중 하나)
-
+import httpx  # ← 새로 추가 (fastapi/sqlalchemy 밑, import 줄 중 하나)
 from fastapi import APIRouter, BackgroundTasks, Depends, Response
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
 from app.ai.analysis_service import run_analysis
+
 #분석용
 from app.ai.schemas import (
     AnalysisResultResponse,
@@ -15,23 +15,27 @@ from app.ai.schemas import (
     AnalyzeStatusResponse,
     ExtractedItemResponse,
     ExtractedSource,
+    GenerationResultResponse,
+    GenerationStatusResponse,
     ReportPageResponse,
     UpdateItemRequest,
 )
+
+#스토리보드용
+from app.ai.storyboard_schemas import StoryboardResponse, StoryboardRevisionRequest, StoryboardScene
+from app.ai.storyboard_service import generate_storyboard, regenerate_scene_image
 from app.api.deps import CurrentUser
 from app.core import storage
-from app.core.config import settings                       # ← 새로 추가 (app.core로 시작하는 줄들 근처)
+from app.core.config import settings  # ← 새로 추가 (app.core로 시작하는 줄들 근처)
 from app.core.database import get_db
 from app.core.errors import AppError
 from app.models.enums import ExtractedField, JobStatus, JobType, VideoStage
 from app.models.extracted_item import ExtractedItem
 from app.models.job import Job
 from app.models.report import Report, ReportPage
+from app.models.storyboard import Storyboard  #DB 모델
 from app.models.video import Video
-#스토리보드용
-from app.ai.storyboard_schemas import StoryboardResponse, StoryboardRevisionRequest, StoryboardScene 
-from app.ai.storyboard_service import generate_storyboard, regenerate_scene_image 
-from app.models.storyboard import Storyboard #DB 모델
+
 
 def _to_response(item: ExtractedItem) -> ExtractedItemResponse:
     """ExtractedItem.source_rects(JSON)를 sources 목록 + 구버전 호환 필드로 변환."""
@@ -478,3 +482,37 @@ def trigger_generation(
 
     background_tasks.add_task(_send_generation_webhook, job.id, video_id, scenes_payload)
     return {"generationId": job.id}
+
+#(상태확인용)가장 최근 generation job의 status/error_code만 보여줌
+@router.get("/{video_id}/generation", response_model=GenerationStatusResponse)
+def get_generation_status(video_id: UUID, user: CurrentUser, db: Session = Depends(get_db)):
+    video = db.get(Video, video_id)
+    if video is None:
+        raise AppError(404, "VIDEO_NOT_FOUND", "영상을 찾을 수 없습니다.")
+    if video.created_by != user.id:
+        raise AppError(403, "FORBIDDEN", "본인 영상만 접근할 수 있습니다.")
+
+    job = db.scalar(
+        select(Job)
+        .where(Job.video_id == video_id, Job.type == JobType.GENERATION)
+        .order_by(Job.started_at.desc())
+    )
+    if job is None:
+        raise AppError(404, "JOB_NOT_FOUND", "생성 작업이 없습니다.")
+    return GenerationStatusResponse(status=job.status, error_code=job.error_code)
+
+#video.video_key가 아직 없으면(= 아직 완성 안 됨) 409 VIDEO_NOT_READY, 있으면 그 키로 presigned GET URL 만들어서 videoUrl로 내려줌.
+@router.get("/{video_id}/result", response_model=GenerationResultResponse)
+def get_generation_result(video_id: UUID, user: CurrentUser, db: Session = Depends(get_db)):
+    video = db.get(Video, video_id)
+    if video is None:
+        raise AppError(404, "VIDEO_NOT_FOUND", "영상을 찾을 수 없습니다.")
+    if video.created_by != user.id:
+        raise AppError(403, "FORBIDDEN", "본인 영상만 접근할 수 있습니다.")
+    if video.video_key is None:
+        raise AppError(409, "VIDEO_NOT_READY", "아직 완성된 영상이 없습니다.")
+
+    return GenerationResultResponse(
+        video_url=storage.presigned_url(video.video_key),
+        duration_sec=video.duration_sec,
+    )
