@@ -1,6 +1,8 @@
 from datetime import UTC, datetime
 from uuid import UUID
 
+import httpx                                              # ← 새로 추가 (fastapi/sqlalchemy 밑, import 줄 중 하나)
+
 from fastapi import APIRouter, BackgroundTasks, Depends, Response
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session
@@ -18,6 +20,7 @@ from app.ai.schemas import (
 )
 from app.api.deps import CurrentUser
 from app.core import storage
+from app.core.config import settings                       # ← 새로 추가 (app.core로 시작하는 줄들 근처)
 from app.core.database import get_db
 from app.core.errors import AppError
 from app.models.enums import ExtractedField, JobStatus, JobType, VideoStage
@@ -365,3 +368,113 @@ def create_storyboard_revision(
     background_tasks.add_task(
         regenerate_scene_image, video_id, body.scene_index, storyboard.id, job.id, previous.image_key
     )
+
+def _send_generation_webhook(job_id: int, video_id: UUID, scenes: list[dict]) -> None:
+    httpx.post(
+        settings.make_generation_webhook_url,
+        json={
+            "generationId": job_id,
+            "videoId": str(video_id),
+            "scenes": scenes,
+            "progressCallbackUrl": f"{settings.public_base_url}/internal/generation/progress",
+            "finalCallbackUrl": f"{settings.public_base_url}/internal/generation/callback",
+            "internalToken": settings.internal_api_token,
+        },
+        #Make에서 특정헤더만 통과되도록 인증 필터 걸어놓음.
+        headers={"X-Internal-Token": settings.internal_api_token}, 
+        timeout=10,
+    )
+
+
+@router.post("/{video_id}/generation")
+def trigger_generation(
+    video_id: UUID,
+    background_tasks: BackgroundTasks,
+    user: CurrentUser,
+    db: Session = Depends(get_db),
+):
+    video = db.get(Video, video_id)
+    if video is None:
+        raise AppError(404, "VIDEO_NOT_FOUND", "영상을 찾을 수 없습니다.")
+    if video.created_by != user.id:
+        raise AppError(403, "FORBIDDEN", "본인 영상만 접근할 수 있습니다.")
+
+    in_progress = db.scalar(
+    select(Job).where(
+        Job.video_id == video_id,
+        Job.type == JobType.GENERATION,
+        Job.status == JobStatus.IN_PROGRESS,
+        )
+    )
+    if in_progress is not None:
+        raise AppError(409, "GENERATION_IN_PROGRESS", "이미 생성 중인 작업이 있습니다.")
+    
+    subq = (
+        select(Storyboard.scene_index, func.max(Storyboard.revision).label("max_revision"))
+        .where(Storyboard.video_id == video_id)
+        .group_by(Storyboard.scene_index)
+        .subquery()
+    )
+    latest_storyboards = db.scalars(
+        select(Storyboard)
+        .join(
+            subq,
+            (Storyboard.scene_index == subq.c.scene_index)
+            & (Storyboard.revision == subq.c.max_revision),
+        )
+        .where(Storyboard.video_id == video_id)
+        .order_by(Storyboard.scene_index)
+    ).all()
+    if not latest_storyboards:
+        raise AppError(409, "STORYBOARD_NOT_COMPLETED", "스토리보드가 아직 없습니다.")
+
+    previous_job = db.scalar(
+        select(Job)
+        .where(Job.video_id == video_id, Job.type == JobType.GENERATION)
+        .order_by(Job.started_at.desc())
+    )
+    previous_results = (previous_job.scene_results or {}) if previous_job else {}
+
+    job = Job(video_id=video_id, type=JobType.GENERATION, status=JobStatus.IN_PROGRESS)
+    db.add(job)
+    video.stage = VideoStage.GENERATION
+    db.commit()
+    db.refresh(job)
+
+    scenes_payload = []
+    new_scene_results = {}
+    for sb in latest_storyboards:
+        index = sb.scene_index
+        cached = previous_results.get(str(index))
+        reuse = (
+            cached is not None
+            and cached.get("status") == "COMPLETED"
+            and cached.get("storyboardId") == sb.id
+        )
+        if reuse:
+            scenes_payload.append({
+                "index": index,
+                "needsGeneration": False,
+                "imageUrl": None,
+                "imagePrompt": None,
+                "existingSceneVideoUrl": cached.get("sceneVideoUrl"),
+                "description": sb.description,
+                "durationSec": sb.duration_sec,
+            })
+            new_scene_results[str(index)] = cached
+        else:
+            scenes_payload.append({
+                "index": index,
+                "needsGeneration": True,
+                "imageUrl": storage.presigned_url(sb.image_key) if sb.image_key else None,
+                "imagePrompt": sb.prompt,
+                "existingSceneVideoUrl": None,
+                "description": sb.description,
+                "durationSec": sb.duration_sec,
+            })
+
+    job.scene_results = new_scene_results
+    db.commit()
+
+    background_tasks.add_task(_send_generation_webhook, job.id, video_id, scenes_payload)
+    return {"generationId": job.id}
