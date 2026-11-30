@@ -16,7 +16,7 @@ from sqlalchemy.orm import Mapped, mapped_column
 
 from app.models.base import Base
 from app.models.enums import JobStatus, JobType, varchar_enum
-from sqlalchemy.dialects.postgresql import JSONB
+
 
 class Job(Base):
     """AI 작업(분석·스토리보드·영상 생성) 실행 기록.
@@ -42,5 +42,3 @@ class Job(Base):
     progress: Mapped[int | None] = mapped_column(Integer)
     started_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
     finished_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
-    # {"1": {"status": "COMPLETED", "sceneVideoUrl": "...", "storyboardId": 101}, ...}
-    scene_results: Mapped[dict | None] = mapped_column(JSONB, default=dict)
