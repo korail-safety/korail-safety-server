@@ -40,6 +40,10 @@ class Settings(BaseSettings):
 
     # 보고서 업로드 최대 크기(MB)
     max_report_size_mb: int = 20
+    #git에 commit 되는 파일이라 .env에 정보 넣어놨음.
+    internal_api_token: str = "change-me"          # ← Make(자동화)
+    make_generation_webhook_url: str = ""          # ← Make(자동화)
+    public_base_url: str = ""                      # ← Make(자동화)
 
     @property
     def is_production(self) -> bool:

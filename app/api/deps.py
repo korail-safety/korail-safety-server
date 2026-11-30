@@ -1,3 +1,6 @@
+from fastapi import Header, HTTPException, status
+from app.core.config import settings
+
 from typing import Annotated
 
 from fastapi import Cookie, Depends
@@ -10,6 +13,9 @@ from app.models import User
 
 DbSession = Annotated[Session, Depends(get_db)]
 
+def verify_internal_token(x_internal_token: str = Header(...)) -> None:
+    if x_internal_token != settings.internal_api_token:
+        raise HTTPException(status.HTTP_401_UNAUTHORIZED, "invalid internal token")
 
 def get_current_user(
     db: DbSession,

@@ -12,7 +12,7 @@ from botocore.client import BaseClient
 from botocore.config import Config
 
 from app.core.config import settings
-
+from app.core import storage
 
 @lru_cache
 def _client() -> BaseClient:
@@ -51,7 +51,9 @@ def delete_prefix(prefix: str) -> None:
             _client().delete_objects(Bucket=settings.s3_bucket, Delete={"Objects": objects})
 
 
-def presigned_url(key: str, download_filename: str | None = None) -> str:
+def presigned_url(
+    key: str, download_filename: str | None = None, expires_in: int | None = None
+) -> str:
     """브라우저용 임시 주소. download_filename을 주면 열 때 그 이름으로 다운로드된다."""
     params = {"Bucket": settings.s3_bucket, "Key": key}
     if download_filename:
@@ -60,5 +62,19 @@ def presigned_url(key: str, download_filename: str | None = None) -> str:
             f"attachment; filename*=UTF-8''{quote(download_filename)}"
         )
     return _client().generate_presigned_url(
-        "get_object", Params=params, ExpiresIn=settings.presigned_url_expire_seconds
+        "get_object",
+        Params=params,
+        ExpiresIn=expires_in or settings.presigned_url_expire_seconds,
+    )
+
+def presigned_upload_url(key: str, content_type: str, expires_in: int = 900) -> str:
+    """Make 등 외부에서 파일을 우리 S3로 직접 올릴 때 쓰는 임시 업로드 주소(PUT 전용).
+
+    PUT 요청의 Content-Type 헤더가 여기서 지정한 content_type과 정확히 일치해야
+    S3가 서명을 통과시킨다(안 맞으면 403 SignatureDoesNotMatch).
+    """
+    return _client().generate_presigned_url(
+        "put_object",
+        Params={"Bucket": settings.s3_bucket, "Key": key, "ContentType": content_type},
+        ExpiresIn=expires_in,
     )
