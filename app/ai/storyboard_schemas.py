@@ -1,6 +1,7 @@
 # app/ai/storyboard_schemas.py
 from app.ai.schemas import CamelModel
 
+
 class StoryboardScene(CamelModel):
     index: int
     image_url: str | None = None
