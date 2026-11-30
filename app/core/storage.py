@@ -12,7 +12,7 @@ from botocore.client import BaseClient
 from botocore.config import Config
 
 from app.core.config import settings
-
+from app.core import storage
 
 @lru_cache
 def _client() -> BaseClient:

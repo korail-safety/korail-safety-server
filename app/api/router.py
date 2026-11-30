@@ -1,15 +1,6 @@
 from fastapi import APIRouter
 
-from app.api.routes import (  # ← internal 추가
-    accident_types,
-    ai,
-    auth,
-    drafts,
-    health,
-    internal,
-    library,
-    reports,
-)
+from app.api.routes import health, auth, accident_types, reports, library, drafts, ai, internal  # ← internal 추가
 
 # 기능별 라우터를 여기에 추가한다 (auth, videos, library, drafts, accident_types ...)
 api_router = APIRouter()

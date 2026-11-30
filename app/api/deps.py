@@ -1,9 +1,11 @@
+from fastapi import Header, HTTPException, status
+from app.core.config import settings
+
 from typing import Annotated
 
-from fastapi import Cookie, Depends, Header, HTTPException, status
+from fastapi import Cookie, Depends
 from sqlalchemy.orm import Session
 
-from app.core.config import settings
 from app.core.database import get_db
 from app.core.errors import AppError
 from app.core.security import ACCESS_TOKEN_COOKIE, decode_access_token

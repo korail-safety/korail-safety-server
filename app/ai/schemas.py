@@ -20,14 +20,6 @@ class AnalyzeStatusResponse(CamelModel):  # GET/videos/{video_id}/analysis에서
     step: str | None = None
     error_code: str | None = None
 
-class GenerationStatusResponse(CamelModel):  # GET /videos/{video_id}/generation에서 응답받을 때
-    status: str
-    error_code: str | None = None
-
-
-class GenerationResultResponse(CamelModel):  # GET /videos/{video_id}/result에서 응답받을 때
-    video_url: str
-    duration_sec: int | None = None
 
 class SourceRect(CamelModel):
     x: float

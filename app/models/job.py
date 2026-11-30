@@ -12,12 +12,11 @@ from sqlalchemy import (
     String,
     func,
 )
-from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.orm import Mapped, mapped_column
 
 from app.models.base import Base
 from app.models.enums import JobStatus, JobType, varchar_enum
-
+from sqlalchemy.dialects.postgresql import JSONB
 
 class Job(Base):
     """AI 작업(분석·스토리보드·영상 생성) 실행 기록.
