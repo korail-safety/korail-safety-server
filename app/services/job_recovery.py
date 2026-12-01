@@ -5,6 +5,9 @@ AI 작업은 서버 프로세스 안의 백그라운드 작업(BackgroundTasks)�
 DB에는 IN_PROGRESS로 남아서 화면은 계속 "진행 중"이고 삭제·다시 시도도 막힌다.
 그래서 서버가 켜질 때 남아 있는 IN_PROGRESS 작업을 실패로 바꾼다.
 
+영상 생성(GENERATION)은 정리하지 않는다. 실제 작업은 서버 밖(Make)에서 돌아서
+서버가 재시작돼도 끊기지 않고, 끝나면 Make가 콜백으로 결과를 알려준다.
+
 주의: 서버 프로세스를 여러 개(--workers 2 이상) 띄우면, 나중에 켜진 프로세스가
 다른 프로세스에서 실제로 돌고 있는 작업까지 실패로 바꾼다. 프로세스 1개 기준.
 """
@@ -24,7 +27,6 @@ logger = logging.getLogger(__name__)
 INTERRUPTED_ERROR_CODES = {
     JobType.ANALYSIS: "E-102",
     JobType.STORYBOARD: "E-201",
-    JobType.GENERATION: "E-301",
 }
 
 

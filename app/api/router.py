@@ -18,6 +18,7 @@ api_router.include_router(auth.router)
 api_router.include_router(accident_types.router)
 api_router.include_router(reports.router)
 api_router.include_router(library.router)
+api_router.include_router(library.save_router)
 api_router.include_router(drafts.router)
 api_router.include_router(ai.router)  # 파일 업로드하면 AI 호출.
 api_router.include_router(internal.router)  # (Make 작업)
