@@ -1,14 +1,16 @@
-import io
-import logging
-import json
 import base64
-from datetime import UTC, datetime
-from sqlalchemy import select
-from app.core.config import settings
+import io
+import json
+import logging
 from concurrent.futures import ThreadPoolExecutor
+from datetime import UTC, datetime
+
+from sqlalchemy import select
+
 from app.ai.openai_client import get_openai_client
 from app.ai.storyboard_schemas import SCENE_BREAKDOWN_SCHEMA
 from app.core import storage
+from app.core.config import settings
 from app.core.database import SessionLocal
 from app.models.enums import ExtractedField, JobStatus, JobType
 from app.models.extracted_item import ExtractedItem
@@ -90,7 +92,7 @@ def generate_storyboard(video_id, job_id: int) -> None:
                                     "text": (
                                         "아래 철도 사고 분석 내용을 바탕으로, 직원 대상 안전교육 "
                                         "숏폼 영상의 장면을 나눠줘. 각 장면은 핵심 행동/상황 1개만 "
-                                        "보여주고, 8~15개 장면 사이로 구성해줘. 각 장면마다 "
+                                        "보여주고, 정확히 2개 장면만 만들어줘. 각 장면마다"
                                         "나레이션/자막용 설명(description, 한국어)과 이미지 생성 AI에 "
                                         "넘길 프롬프트(image_prompt, 영어, 구체적인 인물·행동·배경 "
                                         "묘사)를 함께 줘. image_prompt는 항상 전문적이고 단정한 "

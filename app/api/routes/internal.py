@@ -1,0 +1,126 @@
+from datetime import UTC, datetime
+
+from fastapi import APIRouter, Depends, HTTPException
+
+from app.ai.schemas import CamelModel
+from app.api.deps import DbSession, verify_internal_token
+from app.core import storage
+from app.models.enums import VideoStage
+from app.models.job import Job, JobStatus
+from app.models.video import Video
+
+router = APIRouter(prefix="/internal", tags=["internal"], dependencies=[Depends(verify_internal_token)])
+
+class SceneProgressPayload(CamelModel):
+    generation_id: int
+    index: int
+    status: str
+    scene_video_url: str | None = None
+    error_code: str | None = None
+
+@router.post("/generation/progress")
+def report_scene_progress(payload: SceneProgressPayload, db: DbSession):
+    job = db.get(Job, payload.generation_id)
+    if job is None:
+        raise HTTPException(404, "job not found")
+    results = job.scene_results or {}
+    results[str(payload.index)] = {
+        "status": payload.status,
+        "sceneVideoUrl": payload.scene_video_url,
+        "errorCode": payload.error_code,
+    }
+    job.scene_results = results
+    db.commit()
+    return {"ok": True}
+
+class UploadUrlRequest(CamelModel):
+    generation_id: int
+    index: int
+    content_type: str
+
+class StepUpdatePayload(CamelModel):
+    generation_id: int
+    step: str
+    progress: int | None = None
+
+@router.post("/generation/upload-url")
+def issue_scene_upload_url(payload: UploadUrlRequest, db: DbSession):
+    job = db.get(Job, payload.generation_id)
+    if job is None:
+        raise HTTPException(404, "job not found")
+
+    key = f"scenes/{job.video_id}/{job.id}/{payload.index}.mp4"
+    upload_url = storage.presigned_upload_url(key, payload.content_type, expires_in=900)
+
+    return {
+        "uploadUrl": upload_url,
+        "requiredContentType": payload.content_type,
+        "expiresInSeconds": 900,
+        "key": key,
+    }
+
+@router.post("/generation/step")
+def report_generation_step(payload: StepUpdatePayload, db: DbSession):
+    job = db.get(Job, payload.generation_id)
+    if job is None:
+        raise HTTPException(404, "job not found")
+    job.step = payload.step
+    if payload.progress is not None:
+        job.progress = payload.progress
+    db.commit()
+    return {"ok": True}
+
+class DownloadUrlRequest(CamelModel):
+    key: str
+
+@router.post("/generation/download-url")
+def issue_scene_download_url(payload: DownloadUrlRequest):
+    if not payload.key.startswith("scenes/"):
+        raise HTTPException(400, "invalid key")
+
+    download_url = storage.presigned_url(payload.key, expires_in=3600)
+    return {
+        "downloadUrl": download_url,
+        "expiresInSeconds": 3600,
+    }
+
+class SceneResultPayload(CamelModel):
+    index: int
+    scene_video_url: str
+
+class GenerationCallbackPayload(CamelModel):
+    generation_id: int
+    status: str
+    video_key: str | None = None
+    duration_sec: int | None = None
+    error_code: str | None = None
+    scenes: list[SceneResultPayload] | None = None
+
+@router.post("/generation/callback")
+def generation_callback(payload: GenerationCallbackPayload, db: DbSession):
+    job = db.get(Job, payload.generation_id)
+    if job is None:
+        raise HTTPException(404, "job not found")
+    video = db.get(Video, job.video_id)
+    if payload.status == "COMPLETED":
+        job.status = JobStatus.COMPLETED
+        job.error_code = None          # ← 추가: 이전 실패 기록 지우기
+        video.stage = VideoStage.COMPLETED
+        video.video_key = payload.video_key
+        video.duration_sec = payload.duration_sec
+
+        if payload.scenes:
+            results = job.scene_results or {}
+            for scene in payload.scenes:
+                results[str(scene.index)] = {
+                    "status": "COMPLETED",
+                    "sceneVideoUrl": scene.scene_video_url,
+                    "errorCode": None,
+                }
+            job.scene_results = results
+    else:
+        job.status = JobStatus.FAILED
+        job.error_code = payload.error_code
+    job.finished_at = datetime.now(UTC)
+    db.commit()
+    return {"ok": True}

@@ -12,6 +12,7 @@ from sqlalchemy import (
     String,
     func,
 )
+from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.orm import Mapped, mapped_column
 
 from app.models.base import Base
@@ -42,3 +43,5 @@ class Job(Base):
     progress: Mapped[int | None] = mapped_column(Integer)
     started_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
     finished_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    # {"1": {"status": "COMPLETED", "sceneVideoUrl": "...", "storyboardId": 101}, ...}
+    scene_results: Mapped[dict | None] = mapped_column(JSONB, default=dict)
