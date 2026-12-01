@@ -18,6 +18,8 @@ from app.schemas.library import (
 from app.services import library as library_service
 
 router = APIRouter(prefix="/library/videos", tags=["library"])
+# 완성 화면에서 라이브러리로 저장 (/videos/{id}/save)
+save_router = APIRouter(prefix="/videos", tags=["library"])
 
 
 def _to_item(video: Video) -> LibraryVideo:
@@ -86,3 +88,14 @@ def delete_library_video(video_id: uuid.UUID, user: CurrentUser, db: DbSession) 
     """영상 삭제 (DB + S3 파일, 복구 불가)"""
     library_service.delete_video(db, user.id, video_id)
     return Response(status_code=status.HTTP_204_NO_CONTENT)
+
+
+@save_router.post("/{video_id}/save", response_model=LibraryVideo)
+def save_video(
+    video_id: uuid.UUID, body: UpdateVideoInfoRequest, user: CurrentUser, db: DbSession
+) -> LibraryVideo:
+    """완성 영상을 이름·사고 유형과 함께 라이브러리에 저장 (없는 유형 이름이면 새로 만든다)"""
+    video = library_service.save_video(
+        db, user.id, video_id, body.file_name, body.accident_type_name
+    )
+    return _to_item(video)

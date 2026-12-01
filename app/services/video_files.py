@@ -9,7 +9,7 @@ from app.core import storage
 from app.models import Report, Storyboard, Video
 
 # 영상 하나에 딸린 파일은 S3에서 "{폴더}/{videoId}/..." 아래에 둔다 (삭제할 때 폴더째 지움)
-VIDEO_FILE_FOLDERS = ("reports", "storyboards", "videos")
+VIDEO_FILE_FOLDERS = ("reports", "storyboards", "videos", "scenes")
 
 
 def delete_video_and_files(db: Session, video: Video) -> None:

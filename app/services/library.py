@@ -1,4 +1,4 @@
-"""라이브러리(완성 영상) 조회·수정·삭제. 본인이 만든 COMPLETED 영상만 다룬다."""
+"""라이브러리(완성 영상) 저장·조회·수정·삭제. 본인이 만든 COMPLETED 영상만 다룬다."""
 
 import uuid
 
@@ -66,3 +66,31 @@ def update_info(
 def delete_video(db: Session, user_id: int, video_id: uuid.UUID) -> None:
     video = get_video(db, user_id, video_id)
     delete_video_and_files(db, video)
+
+
+def save_video(
+    db: Session, user_id: int, video_id: uuid.UUID, title: str, accident_type_name: str
+) -> Video:
+    """완성 화면의 "저장하기": 이름·사고 유형을 정해 라이브러리에 넣는다 (stage = COMPLETED).
+
+    영상 파일(video_key)이 있어야 저장할 수 있다. 이미 저장한 영상을 다시 저장하면
+    이름·유형만 바뀐다 (여러 번 눌러도 된다).
+    """
+    video = db.get(Video, video_id)
+    if video is None:
+        raise AppError(404, "VIDEO_NOT_FOUND", "영상을 찾을 수 없습니다.")
+    if video.created_by != user_id:
+        raise AppError(403, "FORBIDDEN", "본인 영상만 접근할 수 있습니다.")
+    if video.stage not in (VideoStage.GENERATION, VideoStage.COMPLETED):
+        raise AppError(409, "INVALID_STAGE", "지금 단계에서는 저장할 수 없습니다.")
+    if video.video_key is None:
+        raise AppError(409, "VIDEO_NOT_READY", "아직 완성된 영상이 없습니다.")
+
+    video.title = title
+    video.accident_type = accident_type_service.find_or_create(db, user_id, accident_type_name)
+    video.stage = VideoStage.COMPLETED
+    # 라이브러리 영상이 되면 임시저장 기록은 의미가 없다
+    video.is_draft = False
+    db.commit()
+    db.refresh(video)
+    return video
