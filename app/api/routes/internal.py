@@ -5,7 +5,6 @@ from fastapi import APIRouter, Depends, HTTPException
 from app.ai.schemas import CamelModel
 from app.api.deps import DbSession, verify_internal_token
 from app.core import storage
-from app.models.enums import VideoStage
 from app.models.job import Job, JobStatus
 from app.models.video import Video
 
@@ -23,8 +22,10 @@ def report_scene_progress(payload: SceneProgressPayload, db: DbSession):
     job = db.get(Job, payload.generation_id)
     if job is None:
         raise HTTPException(404, "job not found")
-    results = job.scene_results or {}
+    results = dict(job.scene_results or {})
+    existing = results.get(str(payload.index), {})
     results[str(payload.index)] = {
+        **existing,
         "status": payload.status,
         "sceneVideoUrl": payload.scene_video_url,
         "errorCode": payload.error_code,
@@ -105,14 +106,15 @@ def generation_callback(payload: GenerationCallbackPayload, db: DbSession):
     if payload.status == "COMPLETED":
         job.status = JobStatus.COMPLETED
         job.error_code = None          # ← 추가: 이전 실패 기록 지우기
-        video.stage = VideoStage.COMPLETED
         video.video_key = payload.video_key
         video.duration_sec = payload.duration_sec
 
         if payload.scenes:
-            results = job.scene_results or {}
+            results = dict(job.scene_results or {})
             for scene in payload.scenes:
+                existing = results.get(str(scene.index), {})
                 results[str(scene.index)] = {
+                    **existing,
                     "status": "COMPLETED",
                     "sceneVideoUrl": scene.scene_video_url,
                     "errorCode": None,

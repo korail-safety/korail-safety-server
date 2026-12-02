@@ -1,3 +1,4 @@
+import logging
 from datetime import UTC, datetime
 from uuid import UUID
 
@@ -27,7 +28,7 @@ from app.ai.storyboard_service import generate_storyboard, regenerate_scene_imag
 from app.api.deps import CurrentUser
 from app.core import storage
 from app.core.config import settings  # ← 새로 추가 (app.core로 시작하는 줄들 근처)
-from app.core.database import get_db
+from app.core.database import SessionLocal, get_db
 from app.core.errors import AppError
 from app.models.enums import ExtractedField, JobStatus, JobType, VideoStage
 from app.models.extracted_item import ExtractedItem
@@ -36,6 +37,7 @@ from app.models.report import Report, ReportPage
 from app.models.storyboard import Storyboard  #DB 모델
 from app.models.video import Video
 
+logger = logging.getLogger(__name__)
 
 def _to_response(item: ExtractedItem) -> ExtractedItemResponse:
     """ExtractedItem.source_rects(JSON)를 sources 목록 + 구버전 호환 필드로 변환."""
@@ -374,22 +376,35 @@ def create_storyboard_revision(
     )
 
 def _send_generation_webhook(job_id: int, video_id: UUID, scenes: list[dict]) -> None:
-    httpx.post(
-        settings.make_generation_webhook_url,
-        json={
-            "generationId": job_id,
-            "videoId": str(video_id),
-            "scenes": scenes,
-            "progressCallbackUrl": f"{settings.public_base_url}/internal/generation/progress",
-            "finalCallbackUrl": f"{settings.public_base_url}/internal/generation/callback",
-            "internalToken": settings.internal_api_token,
-            "internalBaseUrl": f"{settings.public_base_url}/internal/generation"
-        },
-        #Make에서 특정헤더만 통과되도록 인증 필터 걸어놓음.
-        headers={"X-Internal-Token": settings.internal_api_token}, 
-        timeout=10,
-    )
-
+    try:
+        response = httpx.post(
+            settings.make_generation_webhook_url,
+            json={
+                "generationId": job_id,
+                "videoId": str(video_id),
+                "scenes": scenes,
+                "progressCallbackUrl": f"{settings.public_base_url}/internal/generation/progress",
+                "finalCallbackUrl": f"{settings.public_base_url}/internal/generation/callback",
+                "internalToken": settings.internal_api_token,
+                "internalBaseUrl": f"{settings.public_base_url}/internal/generation",
+            },
+            #Make에서 특정헤더만 통과되도록 인증 필터 걸어놓음.
+            headers={"X-Internal-Token": settings.internal_api_token},
+            timeout=10,
+        )
+        response.raise_for_status()
+    except httpx.HTTPError:
+        logger.exception("생성 웹훅 전송 실패 (job %s)", job_id)
+        db = SessionLocal()
+        try:
+            job = db.get(Job, job_id)
+            if job is not None:
+                job.status = JobStatus.FAILED
+                job.error_code = "E-301"
+                job.finished_at = datetime.now(UTC)
+                db.commit()
+        finally:
+            db.close()
 
 @router.post("/{video_id}/generation")
 def trigger_generation(
@@ -431,7 +446,10 @@ def trigger_generation(
         .order_by(Storyboard.scene_index)
     ).all()
     if not latest_storyboards:
-        raise AppError(409, "STORYBOARD_NOT_COMPLETED", "스토리보드가 아직 없습니다.")
+        raise AppError(409, "STORYBOARD_NOT_READY", "스토리보드가 아직 없습니다.")
+
+    if any(sb.image_key is None for sb in latest_storyboards):
+        raise AppError(409, "STORYBOARD_NOT_READY", "실패한 장면이 있어 아직 생성을 시작할 수 없습니다.")
 
     previous_job = db.scalar(
         select(Job)
@@ -477,6 +495,13 @@ def trigger_generation(
                 "description": sb.description,
                 "durationSec": sb.duration_sec,
             })
+            #스토리보드 기록 추가
+            new_scene_results[str(index)] = {
+            "status": "IN_PROGRESS",
+            "sceneVideoUrl": None,
+            "errorCode": None,
+            "storyboardId": sb.id,
+            }
 
     job.scene_results = new_scene_results
     db.commit()
@@ -500,7 +525,12 @@ def get_generation_status(video_id: UUID, user: CurrentUser, db: Session = Depen
     )
     if job is None:
         raise AppError(404, "JOB_NOT_FOUND", "생성 작업이 없습니다.")
-    return GenerationStatusResponse(status=job.status, error_code=job.error_code)
+    return GenerationStatusResponse(
+    status=job.status,
+    step=job.step,
+    progress=job.progress,
+    error_code=job.error_code,
+)
 
 #video.video_key가 아직 없으면(= 아직 완성 안 됨) 409 VIDEO_NOT_READY, 있으면 그 키로 presigned GET URL 만들어서 videoUrl로 내려줌.
 @router.get("/{video_id}/result", response_model=GenerationResultResponse)
