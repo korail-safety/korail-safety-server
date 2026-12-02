@@ -12,6 +12,15 @@ from app.services.job_recovery import fail_interrupted_jobs
 
 @asynccontextmanager
 async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
+    if settings.is_production:
+        unsafe_defaults = {
+            "internal_api_token": settings.internal_api_token,
+            "secret_key": settings.secret_key,
+            "admin_signup_code": settings.admin_signup_code,
+        }
+        for name, value in unsafe_defaults.items():
+            if value == "change-me":
+                raise RuntimeError(f"{name}이(가) 기본값('change-me')입니다. 배포 전 .env에서 반드시 변경하세요.")
     # 서버가 켜질 때: 재시작으로 끊긴 AI 작업(IN_PROGRESS)을 실패로 바꾼다
     fail_interrupted_jobs()
     yield
