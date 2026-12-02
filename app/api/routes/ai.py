@@ -386,6 +386,7 @@ def _send_generation_webhook(job_id: int, video_id: UUID, scenes: list[dict]) ->
                 "progressCallbackUrl": f"{settings.public_base_url}/internal/generation/progress",
                 "finalCallbackUrl": f"{settings.public_base_url}/internal/generation/callback",
                 "internalToken": settings.internal_api_token,
+                "internalBaseUrl": f"{settings.public_base_url}/internal/generation",
             },
             #Make에서 특정헤더만 통과되도록 인증 필터 걸어놓음.
             headers={"X-Internal-Token": settings.internal_api_token},
@@ -404,7 +405,6 @@ def _send_generation_webhook(job_id: int, video_id: UUID, scenes: list[dict]) ->
                 db.commit()
         finally:
             db.close()
-
 
 @router.post("/{video_id}/generation")
 def trigger_generation(
