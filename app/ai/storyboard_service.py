@@ -102,7 +102,9 @@ def generate_storyboard(video_id, job_id: int) -> None:
                                         "description과 image_prompt 모두에서 실제 인물 이름, 역·노선명, "
                                         "열차 번호, 날짜 등 사건을 특정할 수 있는 정보는 절대 포함하지 말고, "
                                         "'기관사', '역무원', '관제사', '한 철도역', '사고 당일'처럼 "
-                                        "일반화한 표현으로 바꿔서 작성해줘.\n\n" + prompt_text
+                                        "일반화한 표현으로 바꿔서 작성해줘. 그리고 description을 한국어로 " 
+                                        "자연스럽게 소리 내어 읽었을 때 걸리는 시간을 초 단위 정수로 추정해서"
+                                        "duration_sec에 넣어줘.\n\n"+ prompt_text
                                     ),
                                 }
                             ],
@@ -144,6 +146,7 @@ def generate_storyboard(video_id, job_id: int) -> None:
                     revision=1,
                     prompt=scene["image_prompt"],
                     description=scene["description"],
+                    duration_sec=scene["duration_sec"]
                 )
                 db.add(storyboard)
                 scene_job = Job(
