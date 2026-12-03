@@ -62,7 +62,10 @@ def _latest_jobs(db: Session, video_ids: list[uuid.UUID]) -> dict[tuple[uuid.UUI
 
 
 def to_step(stage: VideoStage) -> str:
-    return "ANALYSIS" if stage == VideoStage.ANALYSIS else "STORYBOARD"
+    return {
+        VideoStage.ANALYSIS: "ANALYSIS",
+        VideoStage.GENERATION: "GENERATION",
+    }.get(stage, "STORYBOARD")
 
 
 def list_drafts(
@@ -79,10 +82,10 @@ def list_drafts(
     latest = _latest_jobs(db, [video.id for video in videos])
     result = []
     for video in videos:
-        # 생성 단계(GENERATION)는 스토리보드로 돌아가 다시 시작하므로 실패로 보지 않는다
         job_type = {
             VideoStage.ANALYSIS: JobType.ANALYSIS,
             VideoStage.STORYBOARD: JobType.STORYBOARD,
+            VideoStage.GENERATION: JobType.GENERATION,
         }.get(video.stage)
         job = latest.get((video.id, job_type)) if job_type else None
         result.append((video, job is not None and job.status == JobStatus.FAILED))

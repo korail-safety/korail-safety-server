@@ -6,7 +6,7 @@ from sqlalchemy import func, select
 from sqlalchemy.orm import Session, joinedload
 
 from app.core.errors import AppError
-from app.models import Video
+from app.models import Storyboard, Video
 from app.models.enums import VideoStage
 from app.schemas.library import SortOrder
 from app.services import accident_type as accident_type_service
@@ -68,6 +68,20 @@ def delete_video(db: Session, user_id: int, video_id: uuid.UUID) -> None:
     delete_video_and_files(db, video)
 
 
+def _first_scene_image_key(db: Session, video_id: uuid.UUID) -> str | None:
+    """썸네일로 쓸 1번 장면 이미지. 이미지가 있는 가장 최신 revision을 고른다"""
+    return db.scalar(
+        select(Storyboard.image_key)
+        .where(
+            Storyboard.video_id == video_id,
+            Storyboard.scene_index == 1,
+            Storyboard.image_key.is_not(None),
+        )
+        .order_by(Storyboard.revision.desc())
+        .limit(1)
+    )
+
+
 def save_video(
     db: Session, user_id: int, video_id: uuid.UUID, title: str, accident_type_name: str
 ) -> Video:
@@ -89,6 +103,7 @@ def save_video(
     video.title = title
     video.accident_type = accident_type_service.find_or_create(db, user_id, accident_type_name)
     video.stage = VideoStage.COMPLETED
+    video.thumbnail_key = _first_scene_image_key(db, video_id)
     # 라이브러리 영상이 되면 임시저장 기록은 의미가 없다
     video.is_draft = False
     db.commit()

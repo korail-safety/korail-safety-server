@@ -7,11 +7,13 @@ from app.schemas.base import CamelModel
 class DraftStep(StrEnum):
     """임시저장 작업이 멈춘 단계 (프론트 DRAFT_STEP과 같은 값).
 
-    영상 생성 중(GENERATION)에 나간 작업은 STORYBOARD로 보여준다.
+    GENERATION: 영상 생성을 시작한 작업 (생성 중·실패·완성 후 저장 전).
+    이어서 작업하면 생성 진행 화면으로 간다.
     """
 
     ANALYSIS = "ANALYSIS"
     STORYBOARD = "STORYBOARD"
+    GENERATION = "GENERATION"
 
 
 class DraftVideo(CamelModel):
