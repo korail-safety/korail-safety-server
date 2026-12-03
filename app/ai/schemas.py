@@ -22,6 +22,10 @@ class AnalyzeStatusResponse(CamelModel):  # GET/videos/{video_id}/analysis에서
 
 class GenerationStatusResponse(CamelModel):  # GET /videos/{video_id}/generation에서 응답받을 때
     status: str
+    # Make가 보고한 진행 단계(GENERATE_SCENES / ADD_NARRATION / MERGE_VIDEO)와 진행률(0~100).
+    # 아직 보고 전이면 null. 여기 필드가 없으면 값을 넘겨도 응답에서 조용히 빠진다
+    step: str | None = None
+    progress: int | None = None
     error_code: str | None = None
 
 
