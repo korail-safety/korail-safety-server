@@ -65,8 +65,12 @@ SCENE_BREAKDOWN_SCHEMA = {
                             "enum": ["engineer", "station_master", "controller"],
                         },
                     },
+                    "duration_sec": {
+                        "type": "integer",
+                        "description": "이 장면의 description(나레이션)을 한국어로 자연스럽게 소리 내어 읽었을 때 걸리는 시간(초), 보통 3~10초 범위의 정수",
+                    },
                 },
-                "required": ["description", "image_prompt", "characters"],
+                "required": ["description", "image_prompt", "characters", "duration_sec"],
                 "additionalProperties": False,
             },
         },
