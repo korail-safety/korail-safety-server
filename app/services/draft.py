@@ -70,8 +70,8 @@ def to_step(stage: VideoStage) -> str:
 
 def list_drafts(
     db: Session, user_id: int, keyword: str | None, sort: SortOrder
-) -> list[tuple[Video, bool]]:
-    """(작업, 실패 여부) 목록"""
+) -> list[tuple[Video, bool, bool]]:
+    """(작업, 실패 여부, 진행 중 여부) 목록"""
     query = _draft_query(user_id)
     if keyword and keyword.strip():
         escaped = keyword.strip().replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
@@ -88,7 +88,13 @@ def list_drafts(
             VideoStage.GENERATION: JobType.GENERATION,
         }.get(video.stage)
         job = latest.get((video.id, job_type)) if job_type else None
-        result.append((video, job is not None and job.status == JobStatus.FAILED))
+        result.append(
+            (
+                video,
+                job is not None and job.status == JobStatus.FAILED,
+                job is not None and job.status == JobStatus.IN_PROGRESS,
+            )
+        )
     return result
 
 

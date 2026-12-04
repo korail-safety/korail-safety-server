@@ -24,6 +24,8 @@ class DraftVideo(CamelModel):
     step: DraftStep
     # 그 단계 작업(분석·스토리보드 생성)이 실패했는지 → 화면에 "오류 발생"
     failed: bool
+    # 그 단계 작업이 아직 진행 중인지 (예: 분석 중에 뒤로가기로 나간 작업) → 진행 화면으로 이어서 보기
+    in_progress: bool = False
 
 
 class DraftsResponse(CamelModel):

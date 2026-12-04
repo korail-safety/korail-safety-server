@@ -34,8 +34,9 @@ def list_drafts(
                 updated_at=video.updated_at,
                 step=draft_service.to_step(video.stage),
                 failed=failed,
+                in_progress=in_progress,
             )
-            for video, failed in rows
+            for video, failed, in_progress in rows
         ]
     )
 
