@@ -546,4 +546,5 @@ def get_generation_result(video_id: UUID, user: CurrentUser, db: Session = Depen
     return GenerationResultResponse(
         video_url=storage.presigned_url(video.video_key),
         duration_sec=video.duration_sec,
+        suggested_file_name=video.suggested_title,
     )

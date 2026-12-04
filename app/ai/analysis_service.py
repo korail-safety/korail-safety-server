@@ -217,6 +217,9 @@ def run_analysis(video_id, report_id: int, job_id: int) -> None:
                                         "쓰지 말고, '…'이나 '...' 같은 생략 표시도 "
                                         "쓰지 마. 근거를 명확히 찾을 수 없으면 "
                                         "sources는 빈 배열로 둬."
+                                        "그리고 이 보고서 내용을 바탕으로 영상 제목도 하나 "
+                                        "추천해줘(suggested_title), 사고 유형과 상황이 "
+                                        "드러나게 30자 이내 한국어로."
                                     ),
                                 },
                             ],
@@ -237,6 +240,11 @@ def run_analysis(video_id, report_id: int, job_id: int) -> None:
                     cancelled = True
                     storage.delete_prefix(f"reports/{video_id}/")
                     return
+
+                video = db.get(Video, video_id)
+                suggested_title = result.get("suggested_title")
+                if video is not None and suggested_title:
+                    video.suggested_title = suggested_title[:100]
 
                 for key, field_enum in FIELD_KEY_MAP.items():
                     item = result[key]
