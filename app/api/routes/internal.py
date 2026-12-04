@@ -10,6 +10,28 @@ from app.models.video import Video
 
 router = APIRouter(prefix="/internal", tags=["internal"], dependencies=[Depends(verify_internal_token)])
 
+# 진행률(0~100) 배분: 장면 영상 만들기가 제일 오래 걸려서 0~70%를 준다
+SCENES_PROGRESS_MAX = 70
+# Make가 progress 없이 단계만 보낼 때 쓰는 기본값
+STEP_DEFAULT_PROGRESS = {"ADD_NARRATION": 75, "MERGE_VIDEO": 90}
+
+
+def _raise_progress(job: Job, value: int) -> None:
+    """진행률은 올라가기만 한다 (늦게 온 요청 때문에 바가 뒤로 가지 않게)"""
+    job.progress = max(job.progress or 0, min(max(value, 0), 100))
+
+
+def _scenes_progress(results: dict) -> int:
+    """다 만든 장면 수 / 전체 장면 수로 장면 단계 진행률을 계산한다.
+    재사용한 장면(처음부터 COMPLETED)과 업로드를 시작한 장면을 다 만든 것으로 본다."""
+    if not results:
+        return 0
+    done = sum(
+        1 for item in results.values() if item.get("status") == "COMPLETED" or item.get("uploaded")
+    )
+    return round(SCENES_PROGRESS_MAX * done / len(results))
+
+
 class SceneProgressPayload(CamelModel):
     generation_id: int
     index: int
@@ -53,6 +75,15 @@ def issue_scene_upload_url(payload: UploadUrlRequest, db: DbSession):
     key = f"scenes/{job.video_id}/{job.id}/{payload.index}.mp4"
     upload_url = storage.presigned_upload_url(key, payload.content_type, expires_in=900)
 
+    # Make는 장면 영상을 다 만든 뒤 업로드 주소를 받으러 오므로, 이때 그 장면을 완료로 보고 진행률을 올린다
+    results = dict(job.scene_results or {})
+    scene = dict(results.get(str(payload.index), {}))
+    scene["uploaded"] = True
+    results[str(payload.index)] = scene
+    job.scene_results = results
+    _raise_progress(job, _scenes_progress(results))
+    db.commit()
+
     return {
         "uploadUrl": upload_url,
         "requiredContentType": payload.content_type,
@@ -67,7 +98,10 @@ def report_generation_step(payload: StepUpdatePayload, db: DbSession):
         raise HTTPException(404, "job not found")
     job.step = payload.step
     if payload.progress is not None:
-        job.progress = payload.progress
+        # Make가 직접 보낸 값이 우선
+        job.progress = min(max(payload.progress, 0), 100)
+    elif payload.step in STEP_DEFAULT_PROGRESS:
+        _raise_progress(job, STEP_DEFAULT_PROGRESS[payload.step])
     db.commit()
     return {"ok": True}
 
@@ -106,6 +140,7 @@ def generation_callback(payload: GenerationCallbackPayload, db: DbSession):
     if payload.status == "COMPLETED":
         job.status = JobStatus.COMPLETED
         job.error_code = None          # ← 추가: 이전 실패 기록 지우기
+        job.progress = 100
         video.video_key = payload.video_key
         video.duration_sec = payload.duration_sec
 

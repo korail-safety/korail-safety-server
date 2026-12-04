@@ -37,6 +37,8 @@ class LibraryVideoDetail(LibraryVideo):
     # 누르면 "제목.mp4"로 저장되는 주소
     download_url: str | None = None
     duration_sec: int
+    # 영상을 만든 보고서의 원본 파일명 (보고서가 없으면 null)
+    report_file_name: str | None = None
 
 
 class LibraryVideosResponse(CamelModel):

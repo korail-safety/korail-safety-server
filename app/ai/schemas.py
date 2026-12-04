@@ -1,6 +1,6 @@
 from datetime import datetime
 
-from pydantic import BaseModel, ConfigDict
+from pydantic import BaseModel, ConfigDict, Field
 from pydantic.alias_generators import to_camel
 
 
@@ -70,7 +70,8 @@ class ReportPageResponse(CamelModel):
 
 
 class UpdateItemRequest(BaseModel):  # 요청 바디라 camelCase 불필요
-    content: str
+    # 스토리보드 생성 프롬프트로 들어가므로 길이를 제한한다 (AI 추출 결과는 200자 안팎, 프론트도 500자)
+    content: str = Field(max_length=500)
 
 
 # OpenAI Structured Outputs용 JSON 스키마 — extracted_items.field_key 4종류에 맞춤
