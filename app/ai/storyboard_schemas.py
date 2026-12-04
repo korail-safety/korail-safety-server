@@ -1,4 +1,6 @@
 # app/ai/storyboard_schemas.py
+from pydantic import Field
+
 from app.ai.schemas import CamelModel
 
 
@@ -17,7 +19,8 @@ class StoryboardResponse(CamelModel):
 
 class StoryboardRevisionRequest(CamelModel):
     scene_index: int
-    prompt: str
+    # 비어 있으면 원래 내용 그대로 다시 만든다. 너무 긴 요청(비용·품질)은 막는다 (프론트도 500자)
+    prompt: str = Field(max_length=500)
 
 # OpenAI Structured Outputs용 JSON 스키마 — 장면 구성(시나리오) 생성용
 SCENE_BREAKDOWN_SCHEMA = {
