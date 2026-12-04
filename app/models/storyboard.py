@@ -1,6 +1,15 @@
 import uuid
 
-from sqlalchemy import BigInteger, ForeignKey, Identity, Integer, String, Text, UniqueConstraint
+from sqlalchemy import (
+    JSON,
+    BigInteger,
+    ForeignKey,
+    Identity,
+    Integer,
+    String,
+    Text,
+    UniqueConstraint,
+)
 from sqlalchemy.orm import Mapped, mapped_column
 
 from app.models.base import Base, CreatedAtMixin
@@ -20,5 +29,7 @@ class Storyboard(CreatedAtMixin, Base):
     prompt: Mapped[str | None] = mapped_column(Text)
     image_key: Mapped[str | None] = mapped_column(String(500))
     description = mapped_column(Text, nullable=True)  # 장면 설명(시나리오)
+    video_prompt: Mapped[str | None] = mapped_column(Text)
+    character_keys: Mapped[list[str] | None] = mapped_column(JSON)  # 이 장면의 캐릭터시트 S3 key 목록
     duration_sec = mapped_column(Integer, nullable=True)  # 예상 길이(초)
     revision_request: Mapped[str | None] = mapped_column(Text, nullable=True)  # 사용자 수정 요청 원문

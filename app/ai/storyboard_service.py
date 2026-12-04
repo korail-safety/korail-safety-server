@@ -104,7 +104,10 @@ def generate_storyboard(video_id, job_id: int) -> None:
                                         "'기관사', '역무원', '관제사', '한 철도역', '사고 당일'처럼 "
                                         "일반화한 표현으로 바꿔서 작성해줘. 그리고 description을 한국어로 " 
                                         "자연스럽게 소리 내어 읽었을 때 걸리는 시간을 초 단위 정수로 추정해서"
-                                        "duration_sec에 넣어줘.\n\n"+ prompt_text
+                                        "duration_sec에 넣어줘. 그리고 video_prompt에는 영어로,"
+                                        "이 장면의 동작 시작→진행→끝과 카메라 움직임을 묘사하는 프롬프트를 따로 작성해줘." 
+                                        "이때 레퍼런스 이미지를 'Image 1'(장면 구도), 'Image 2' 이후(등장인물, characters 배열 순서대로)로" 
+                                        "지칭하는 문장으로 써줘.\n\n" + prompt_text
                                     ),
                                 }
                             ],
@@ -145,8 +148,12 @@ def generate_storyboard(video_id, job_id: int) -> None:
                     scene_index=i,
                     revision=1,
                     prompt=scene["image_prompt"],
+                    video_prompt=scene["video_prompt"],
                     description=scene["description"],
-                    duration_sec=scene["duration_sec"]
+                    duration_sec=scene["duration_sec"],
+                    character_keys=[                              # 추가 — 이미 계산해둔 걸 저장만 하면 됨
+                    character_sheet_keys[key] for key in scene["characters"] if key in character_sheet_keys
+                    ],
                 )
                 db.add(storyboard)
                 scene_job = Job(
