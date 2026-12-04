@@ -27,7 +27,7 @@ class Settings(BaseSettings):
     # 로그인 토큰 서명 키
     secret_key: str = "change-me"
     # 로그인 유지 시간(분)
-    access_token_expire_minutes: int = 60 * 24 * 7
+    access_token_expire_minutes: int = 60 * 24  # 로그인 유지 1일
 
     # 파일 저장소 (AWS S3). DB에는 S3 키(경로)만 저장한다
     # 키를 비워 두면 boto3 기본 방식(EC2 IAM 역할 등)으로 인증한다
