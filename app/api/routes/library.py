@@ -49,6 +49,7 @@ def _to_detail(video: Video) -> LibraryVideoDetail:
         video_url=video_url,
         download_url=download_url,
         duration_sec=video.duration_sec or 0,
+        report_file_name=video.report.original_file_name if video.report else None,
     )
 
 
