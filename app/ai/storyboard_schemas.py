@@ -60,6 +60,16 @@ SCENE_BREAKDOWN_SCHEMA = {
                         "type": "string",
                         "description": "이미지 생성 AI에 넘길 프롬프트(영어, 인물·행동·배경 구체 묘사)",
                     },
+                    #힉스필드에 들어가는 영상 프롬프트
+                    "video_prompt": {
+                        "type": "string",
+                        "description": (
+                            "영상 생성 AI에 넘길 프롬프트(영어). image_prompt와 달리 정적 구도가 아니라 "
+                            "동작의 시작→진행→끝과 카메라 움직임을 묘사. 레퍼런스 이미지들을 "
+                            "'Image 1'(장면 구도), 'Image 2'/'Image 3'(등장인물 캐릭터시트, 순서는 "
+                            "characters 배열 순서와 동일) 식으로 지칭해서 작성."
+                        ),
+                    },
                     "characters": {
                         "type": "array",
                         "description": "이 장면에 등장하는 인물의 key 목록(해당하는 것만, 없으면 빈 배열)",
@@ -73,7 +83,7 @@ SCENE_BREAKDOWN_SCHEMA = {
                         "description": "이 장면의 description(나레이션)을 한국어로 자연스럽게 소리 내어 읽었을 때 걸리는 시간(초), 보통 3~10초 범위의 정수",
                     },
                 },
-                "required": ["description", "image_prompt", "characters", "duration_sec"],
+                "required": ["description", "image_prompt", "characters", "duration_sec", "video_prompt"],
                 "additionalProperties": False,
             },
         },

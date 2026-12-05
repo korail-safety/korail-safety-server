@@ -482,6 +482,7 @@ def trigger_generation(
                 "imagePrompt": None,
                 "existingSceneVideoUrl": cached.get("sceneVideoUrl"),
                 "description": sb.description,
+                "videoPrompt": None, "characterSheetUrls": [],
                 "durationSec": sb.duration_sec,
             })
             new_scene_results[str(index)] = cached
@@ -494,6 +495,8 @@ def trigger_generation(
                 "existingSceneVideoUrl": None,
                 "description": sb.description,
                 "durationSec": sb.duration_sec,
+                "videoPrompt": sb.video_prompt,
+                "characterSheetUrls": [storage.presigned_url(k) for k in (sb.character_keys or [])],
             })
             #스토리보드 기록 추가
             new_scene_results[str(index)] = {
