@@ -33,6 +33,7 @@ class Video(TimestampMixin, Base):
         varchar_enum(VideoStage, "stage"), default=VideoStage.UPLOADED
     )
     title: Mapped[str | None] = mapped_column(String(100))
+    suggested_title: Mapped[str | None] = mapped_column(String(100)) 
     is_draft: Mapped[bool] = mapped_column(Boolean, default=False, server_default=false())
     draft_saved_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     video_key: Mapped[str | None] = mapped_column(String(500))

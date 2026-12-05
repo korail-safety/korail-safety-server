@@ -32,6 +32,7 @@ class GenerationStatusResponse(CamelModel):  # GET /videos/{video_id}/generation
 class GenerationResultResponse(CamelModel):  # GET /videos/{video_id}/result에서 응답받을 때
     video_url: str
     duration_sec: int | None = None
+    suggested_file_name: str | None = None
 
 class SourceRect(CamelModel):
     x: float
@@ -113,7 +114,21 @@ EXTRACTED_FIELDS_SCHEMA = {
         "accident_cause": _field_schema("사고 원인"),
         "action_taken": _field_schema("조치 사항"),
         "prevention": _field_schema("재발 방지 대책"),
+        "suggested_title": {
+            "type": "string",
+            "description": (
+                "보고서 내용을 바탕으로 한 영상 제목 추천. 한국어로, "
+                "사고 유형과 핵심 상황이 드러나게 간결히 (예: '선로 작업 중 안전모 미착용 사고'). "
+                "30자 이내."
+            ),
+        },
     },
-    "required": ["accident_overview", "accident_cause", "action_taken", "prevention"],
+    "required": [
+        "accident_overview",
+        "accident_cause",
+        "action_taken",
+        "prevention",
+        "suggested_title",
+    ],
     "additionalProperties": False,
 }
