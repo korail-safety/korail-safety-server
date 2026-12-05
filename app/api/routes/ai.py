@@ -357,6 +357,8 @@ def create_storyboard_revision(
         revision_request=body.prompt,      # 신규: 사용자 수정 요청은 별도 컬럼에
         description=previous.description,  # 신규
         duration_sec=previous.duration_sec,
+        video_prompt=previous.video_prompt,        # 추가: 영상 생성 프롬프트도 이전 값 복사
+        character_keys=previous.character_keys
     )
     db.add(storyboard)
 
