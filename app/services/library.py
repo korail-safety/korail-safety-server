@@ -1,16 +1,26 @@
 """라이브러리(완성 영상) 저장·조회·수정·삭제. 본인이 만든 COMPLETED 영상만 다룬다."""
 
+import io
+import logging
 import uuid
 
+from PIL import Image
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session, joinedload
 
+from app.core import storage
 from app.core.errors import AppError
 from app.models import Storyboard, Video
 from app.models.enums import VideoStage
 from app.schemas.library import SortOrder
 from app.services import accident_type as accident_type_service
 from app.services.video_files import delete_video_and_files
+
+logger = logging.getLogger(__name__)
+
+# 라이브러리 카드용 썸네일: 원본 장면 이미지(1536x864 PNG, 수 MB)를 줄인 JPEG (수십 KB)
+THUMBNAIL_WIDTH = 480
+THUMBNAIL_QUALITY = 80
 
 
 def _library_query(user_id: int):
@@ -82,6 +92,34 @@ def _first_scene_image_key(db: Session, video_id: uuid.UUID) -> str | None:
     )
 
 
+def _make_thumbnail(video_id: uuid.UUID, source_key: str) -> str:
+    """장면 이미지를 가로 480px JPEG로 줄여 thumbnails/{videoId}/ 아래에 올리고 그 키를 돌려준다"""
+    with Image.open(io.BytesIO(storage.read_bytes(source_key))) as image:
+        image = image.convert("RGB")
+        height = round(image.height * THUMBNAIL_WIDTH / image.width)
+        image = image.resize((THUMBNAIL_WIDTH, height), Image.Resampling.LANCZOS)
+        buffer = io.BytesIO()
+        image.save(buffer, format="JPEG", quality=THUMBNAIL_QUALITY, optimize=True)
+    key = f"thumbnails/{video_id}/{uuid.uuid4().hex}.jpg"
+    storage.upload_bytes(key, buffer.getvalue(), "image/jpeg")
+    return key
+
+
+def _thumbnail_key(db: Session, video: Video) -> str | None:
+    """라이브러리 썸네일 키. 이미 작은 썸네일이 있으면 그대로 쓴다 (다시 저장해도 새로 만들지 않음).
+    줄이다 실패하면 원본 장면 이미지를 그대로 쓴다 (썸네일 때문에 저장이 실패하지 않게)."""
+    if video.thumbnail_key and video.thumbnail_key.startswith("thumbnails/"):
+        return video.thumbnail_key
+    source_key = _first_scene_image_key(db, video.id)
+    if source_key is None:
+        return None
+    try:
+        return _make_thumbnail(video.id, source_key)
+    except Exception:
+        logger.exception("영상 %s 썸네일 생성 실패 — 원본 장면 이미지를 씁니다", video.id)
+        return source_key
+
+
 def save_video(
     db: Session, user_id: int, video_id: uuid.UUID, title: str, accident_type_name: str
 ) -> Video:
@@ -103,7 +141,7 @@ def save_video(
     video.title = title
     video.accident_type = accident_type_service.find_or_create(db, user_id, accident_type_name)
     video.stage = VideoStage.COMPLETED
-    video.thumbnail_key = _first_scene_image_key(db, video_id)
+    video.thumbnail_key = _thumbnail_key(db, video)
     # 라이브러리 영상이 되면 임시저장 기록은 의미가 없다
     video.is_draft = False
     db.commit()
