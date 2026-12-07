@@ -1,6 +1,6 @@
 # app/ai/storyboard_schemas.py
-from pydantic import Field
-
+from pydantic import Field, model_validator
+from typing import Self
 from app.ai.schemas import CamelModel
 
 
@@ -19,8 +19,21 @@ class StoryboardResponse(CamelModel):
 
 class StoryboardRevisionRequest(CamelModel):
     scene_index: int
-    # 비어 있으면 원래 내용 그대로 다시 만든다. 너무 긴 요청(비용·품질)은 막는다 (프론트도 500자)
-    prompt: str = Field(max_length=500)
+    image_instruction: str | None = Field(default=None, max_length=500)
+    motion_instruction: str | None = Field(default=None, max_length=500)
+    narration: str | None = Field(default=None, max_length=500)
+
+    @model_validator(mode="after")
+    def normalize_and_check(self) -> Self:
+        if self.image_instruction is not None:
+            self.image_instruction = self.image_instruction.strip() or None
+        if self.motion_instruction is not None:
+            self.motion_instruction = self.motion_instruction.strip() or None
+        if self.narration is not None:
+            self.narration = self.narration.strip() or None
+        if not self.image_instruction and not self.motion_instruction and not self.narration:
+            raise ValueError("이미지, 영상 동작, 대사 중 하나는 입력해야 합니다.")
+        return self
 
 # OpenAI Structured Outputs용 JSON 스키마 — 장면 구성(시나리오) 생성용
 SCENE_BREAKDOWN_SCHEMA = {
@@ -89,5 +102,22 @@ SCENE_BREAKDOWN_SCHEMA = {
         },
     },
     "required": ["characters", "scenes"],
+    "additionalProperties": False,
+}
+
+# OpenAI Structured Outputs용 JSON 스키마 — 영상 동작 수정 시 video_prompt만 재생성할 때 사용
+VIDEO_PROMPT_SCHEMA = {
+    "type": "object",
+    "properties": {
+        "video_prompt": {
+            "type": "string",
+            "description": (
+                "영상 생성 AI에 넘길 프롬프트(영어). 정적 구도가 아니라 동작의 시작→진행→끝과 "
+                "카메라 움직임을 묘사. 레퍼런스 이미지들을 'Image 1'(장면 구도), "
+                "'Image 2' 이후(등장인물 캐릭터시트)로 지칭해서 작성."
+            ),
+        },
+    },
+    "required": ["video_prompt"],
     "additionalProperties": False,
 }

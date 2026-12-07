@@ -24,7 +24,7 @@ from app.ai.schemas import (
 
 #스토리보드용
 from app.ai.storyboard_schemas import StoryboardResponse, StoryboardRevisionRequest, StoryboardScene
-from app.ai.storyboard_service import generate_storyboard, regenerate_scene_image
+from app.ai.storyboard_service import CHARS_PER_SECOND, generate_storyboard, regenerate_scene_image
 from app.api.deps import CurrentUser
 from app.core import storage
 from app.core.config import settings  # ← 새로 추가 (app.core로 시작하는 줄들 근처)
@@ -327,16 +327,19 @@ def create_storyboard_revision(
     if video.created_by != user.id:
         raise AppError(403, "FORBIDDEN", "본인 영상만 접근할 수 있습니다.")
 
-    in_progress = db.scalar(
-        select(Job).where(
-            Job.video_id == video_id,
-            Job.scene_index == body.scene_index,
-            Job.type == JobType.STORYBOARD,
-            Job.status == JobStatus.IN_PROGRESS,
+    needs_ai = bool(body.image_instruction or body.motion_instruction)
+
+    if needs_ai:
+        in_progress = db.scalar(
+            select(Job).where(
+                Job.video_id == video_id,
+                Job.scene_index == body.scene_index,
+                Job.type == JobType.STORYBOARD,
+                Job.status == JobStatus.IN_PROGRESS,
+            )
         )
-    )
-    if in_progress is not None:
-        raise AppError(409, "STORYBOARD_IN_PROGRESS", "이미 생성 중인 장면입니다.")
+        if in_progress is not None:
+            raise AppError(409, "STORYBOARD_IN_PROGRESS", "이미 생성 중인 장면입니다.")
 
     previous = db.scalar(
         select(Storyboard)
@@ -349,18 +352,31 @@ def create_storyboard_revision(
     if previous is None:
         raise AppError(400, "INVALID_INPUT", "존재하지 않는 장면 번호입니다.")
 
+    new_description = previous.description
+    new_duration_sec = previous.duration_sec
+    if body.narration:
+        new_description = body.narration
+        new_duration_sec = max(2, min(30, len(body.narration) // CHARS_PER_SECOND))
+
     storyboard = Storyboard(
         video_id=video_id,
         scene_index=body.scene_index,
         revision=previous.revision + 1,
         prompt=previous.prompt,
-        revision_request=body.prompt,      # 신규: 사용자 수정 요청은 별도 컬럼에
-        description=previous.description,  # 신규
-        duration_sec=previous.duration_sec,
-        video_prompt=previous.video_prompt,        # 추가: 영상 생성 프롬프트도 이전 값 복사
-        character_keys=previous.character_keys
+        image_revision_request=body.image_instruction,
+        motion_revision_request=body.motion_instruction,
+        description=new_description,
+        duration_sec=new_duration_sec,
+        video_prompt=previous.video_prompt,
+        character_keys=previous.character_keys,
+        image_key=previous.image_key,
     )
     db.add(storyboard)
+
+    if not needs_ai:
+        db.commit()
+        db.refresh(storyboard)
+        return {"generationId": None, "description": storyboard.description, "durationSec": storyboard.duration_sec}
 
     job = Job(
         video_id=video_id,
@@ -376,6 +392,7 @@ def create_storyboard_revision(
     background_tasks.add_task(
         regenerate_scene_image, video_id, body.scene_index, storyboard.id, job.id, previous.image_key
     )
+    return {"generationId": job.id, "description": storyboard.description, "durationSec": storyboard.duration_sec}
 
 def _send_generation_webhook(job_id: int, video_id: UUID, scenes: list[dict]) -> None:
     try:

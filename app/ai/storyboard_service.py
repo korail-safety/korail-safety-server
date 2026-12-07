@@ -6,9 +6,8 @@ from concurrent.futures import ThreadPoolExecutor
 from datetime import UTC, datetime
 
 from sqlalchemy import select
-
+from app.ai.storyboard_schemas import SCENE_BREAKDOWN_SCHEMA, VIDEO_PROMPT_SCHEMA
 from app.ai.openai_client import get_openai_client
-from app.ai.storyboard_schemas import SCENE_BREAKDOWN_SCHEMA
 from app.core import storage
 from app.core.config import settings
 from app.core.database import SessionLocal
@@ -25,6 +24,8 @@ IMAGE_QUALITY = "low" if settings.app_env != "production" else "auto"
 CHARACTER_SHEET_PREFIX = "assets/characters/"
 TEXT_MODEL = "gpt-5.6-luna"  # analysis_service.py의 MODEL과 동일
 IMAGE_MODEL = "gpt-image-2.6-flare"
+CHARS_PER_SECOND = 4  # 나레이션 예상 길이 추정용 (한국어 평균 낭독 속도 기준, 추후 조정 가능)
+
 SAFETY_GUIDELINES = (
     "This image is for an official workplace safety-training video for a Korean "
     "public railway corporation. Depict people in professional, fully clothed "
@@ -204,22 +205,60 @@ def regenerate_scene_image(
             client = get_openai_client()
 
             try:
+                #########
                 if source_image_key:
-                    if storyboard.revision_request:
+                    if storyboard.image_revision_request:
                         full_prompt = (
                             f"Original scene: {storyboard.prompt}\n"
-                            f"Requested change: {storyboard.revision_request}\n\n"
+                            f"Requested change: {storyboard.image_revision_request}\n\n"
                             f"{STYLE_GUIDELINES}\n\n{SAFETY_GUIDELINES}"
                         )
-                    else:
-                        full_prompt = f"{storyboard.prompt}\n\n{STYLE_GUIDELINES}\n\n{SAFETY_GUIDELINES}"
-                    source_bytes = storage.read_bytes(source_image_key)
-                    source_file = io.BytesIO(source_bytes)
-                    source_file.name = "source.png"
-                    result = client.images.edit(model=IMAGE_MODEL, image=source_file, prompt=full_prompt, quality=IMAGE_QUALITY, size=IMAGE_SIZE)
+                        source_bytes = storage.read_bytes(source_image_key)
+                        source_file = io.BytesIO(source_bytes)
+                        source_file.name = "source.png"
+                        result = client.images.edit(model=IMAGE_MODEL, image=source_file, prompt=full_prompt, quality=IMAGE_QUALITY, size=IMAGE_SIZE)
+                        image_bytes = base64.b64decode(result.data[0].b64_json)
+                        image_key = f"storyboards/{video_id}/{scene_index}/{storyboard.revision}.png"
+                        storage.upload_bytes(image_key, image_bytes, "image/png")
+                        storyboard.image_key = image_key
+                        db.commit()
+
+                    if storyboard.motion_revision_request:
+                        video_prompt_response = client.responses.create(
+                            model=TEXT_MODEL,
+                            input=[
+                                {
+                                    "role": "user",
+                                    "content": [
+                                        {
+                                            "type": "input_text",
+                                            "text": (
+                                                "아래는 안전교육 숏폼 영상의 한 장면이야. 기존 video_prompt와 "
+                                                "사용자의 영상 동작 수정 요청을 반영해서, 영상 생성 AI에 넘길 "
+                                                "video_prompt(영어, 동작의 시작→진행→끝과 카메라 움직임 묘사)를 "
+                                                "다시 작성해줘. 레퍼런스 이미지는 'Image 1'(장면 구도), "
+                                                "'Image 2' 이후(등장인물 캐릭터시트)로 지칭해.\n\n"
+                                                f"기존 장면: {storyboard.prompt}\n"
+                                                f"기존 video_prompt: {storyboard.video_prompt}\n"
+                                                f"영상 동작 수정 요청: {storyboard.motion_revision_request}"
+                                            ),
+                                        }
+                                    ],
+                                }
+                            ],
+                            text={
+                                "format": {
+                                    "type": "json_schema",
+                                    "name": "video_prompt_update",
+                                    "schema": VIDEO_PROMPT_SCHEMA,
+                                    "strict": True,
+                                }
+                            },
+                        )
+                        storyboard.video_prompt = json.loads(video_prompt_response.output_text)["video_prompt"]
+                        db.commit()
                 elif character_reference_keys:
                     full_prompt = f"{storyboard.prompt}\n\n{STYLE_GUIDELINES}\n\n{SAFETY_GUIDELINES}"
-                    # 최초 생성: 등장인물 캐릭터시트를 레퍼런스로 사용
                     image_files = []
                     for ref_key in character_reference_keys:
                         ref_bytes = storage.read_bytes(ref_key)
@@ -227,16 +266,20 @@ def regenerate_scene_image(
                         ref_file.name = "character.png"
                         image_files.append(ref_file)
                     result = client.images.edit(model=IMAGE_MODEL, image=image_files, prompt=full_prompt, quality=IMAGE_QUALITY, size=IMAGE_SIZE)
+                    image_bytes = base64.b64decode(result.data[0].b64_json)
+                    image_key = f"storyboards/{video_id}/{scene_index}/{storyboard.revision}.png"
+                    storage.upload_bytes(image_key, image_bytes, "image/png")
+                    storyboard.image_key = image_key
+                    db.commit()
                 else:
-                    # 인물이 안 나오는 장면: 텍스트만으로 생성
-                    full_prompt = f"{storyboard.prompt}\n\n{STYLE_GUIDELINES}\n\n{SAFETY_GUIDELINES}"   # 신규: 이 줄 추가
+                    full_prompt = f"{storyboard.prompt}\n\n{STYLE_GUIDELINES}\n\n{SAFETY_GUIDELINES}"
                     result = client.images.generate(model=IMAGE_MODEL, prompt=full_prompt, quality=IMAGE_QUALITY, size=IMAGE_SIZE)
-
-                image_bytes = base64.b64decode(result.data[0].b64_json)
-                image_key = f"storyboards/{video_id}/{scene_index}/{storyboard.revision}.png"
-                storage.upload_bytes(image_key, image_bytes, "image/png")
-                storyboard.image_key = image_key
-                db.commit()
+                    image_bytes = base64.b64decode(result.data[0].b64_json)
+                    image_key = f"storyboards/{video_id}/{scene_index}/{storyboard.revision}.png"
+                    storage.upload_bytes(image_key, image_bytes, "image/png")
+                    storyboard.image_key = image_key
+                    db.commit()
+            
             except Exception:
                 job.error_code = "E-201"
                 raise

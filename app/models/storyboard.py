@@ -32,4 +32,5 @@ class Storyboard(CreatedAtMixin, Base):
     video_prompt: Mapped[str | None] = mapped_column(Text)
     character_keys: Mapped[list[str] | None] = mapped_column(JSON)  # 이 장면의 캐릭터시트 S3 key 목록
     duration_sec = mapped_column(Integer, nullable=True)  # 예상 길이(초)
-    revision_request: Mapped[str | None] = mapped_column(Text, nullable=True)  # 사용자 수정 요청 원문
+    image_revision_request: Mapped[str | None] = mapped_column(Text, nullable=True)  # 사용자 이미지 수정 요청 원문
+    motion_revision_request: Mapped[str | None] = mapped_column(Text, nullable=True)  # 사용자 요청(힉스필드 영상 프롬프트) 원문
