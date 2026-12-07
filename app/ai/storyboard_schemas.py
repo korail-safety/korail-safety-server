@@ -11,6 +11,8 @@ class StoryboardScene(CamelModel):
     duration_sec: int | None = None
     status: str
     error_code: str | None = None
+    # 이 장면에 마지막으로 입력한 영상 동작 요청 원문 (화면에 "지금 반영된 동작"으로 보여준다). 없으면 null
+    motion_instruction: str | None = None
 
 class StoryboardResponse(CamelModel):
     status: str
@@ -22,6 +24,8 @@ class StoryboardRevisionRequest(CamelModel):
     image_instruction: str | None = Field(default=None, max_length=500)
     motion_instruction: str | None = Field(default=None, max_length=500)
     narration: str | None = Field(default=None, max_length=500)
+    # 실패한 장면 "다시 만들기": 수정 요청 없이 원래 프롬프트로 이미지를 다시 그린다
+    regenerate: bool = False
 
     @model_validator(mode="after")
     def normalize_and_check(self) -> Self:
@@ -31,7 +35,12 @@ class StoryboardRevisionRequest(CamelModel):
             self.motion_instruction = self.motion_instruction.strip() or None
         if self.narration is not None:
             self.narration = self.narration.strip() or None
-        if not self.image_instruction and not self.motion_instruction and not self.narration:
+        if (
+            not self.image_instruction
+            and not self.motion_instruction
+            and not self.narration
+            and not self.regenerate
+        ):
             raise ValueError("이미지, 영상 동작, 대사 중 하나는 입력해야 합니다.")
         return self
 
