@@ -255,6 +255,18 @@ def get_storyboard(video_id: UUID, user: CurrentUser, db: Session = Depends(get_
         ).all()
     }
 
+    # 장면별 마지막 영상 동작 요청 (동작 요청이 없는 revision이 뒤에 생겨도 마지막으로 입력한 값을 보여준다)
+    motion_by_scene: dict[int, str] = {}
+    for scene_index, motion in db.execute(
+        select(Storyboard.scene_index, Storyboard.motion_revision_request)
+        .where(
+            Storyboard.video_id == video_id,
+            Storyboard.motion_revision_request.is_not(None),
+        )
+        .order_by(Storyboard.revision)
+    ).all():
+        motion_by_scene[scene_index] = motion
+
     scenes = []
     overall_status, overall_error = "COMPLETED", None
     for row in storyboard_rows:
@@ -274,6 +286,7 @@ def get_storyboard(video_id: UUID, user: CurrentUser, db: Session = Depends(get_
                 duration_sec=row.duration_sec,
                 status=scene_status,
                 error_code=scene_error,
+                motion_instruction=motion_by_scene.get(row.scene_index),
             )
         )
 
@@ -327,19 +340,20 @@ def create_storyboard_revision(
     if video.created_by != user.id:
         raise AppError(403, "FORBIDDEN", "본인 영상만 접근할 수 있습니다.")
 
-    needs_ai = bool(body.image_instruction or body.motion_instruction)
+    needs_ai = bool(body.image_instruction or body.motion_instruction or body.regenerate)
 
-    if needs_ai:
-        in_progress = db.scalar(
-            select(Job).where(
-                Job.video_id == video_id,
-                Job.scene_index == body.scene_index,
-                Job.type == JobType.STORYBOARD,
-                Job.status == JobStatus.IN_PROGRESS,
-            )
+    # 나레이션만 고칠 때도 막는다: AI 작업은 시작할 때의 revision에 결과를 쓰므로,
+    # 도중에 새 revision이 생기면 최신 revision에 새 이미지·영상 프롬프트가 들어가지 않는다
+    in_progress = db.scalar(
+        select(Job).where(
+            Job.video_id == video_id,
+            Job.scene_index == body.scene_index,
+            Job.type == JobType.STORYBOARD,
+            Job.status == JobStatus.IN_PROGRESS,
         )
-        if in_progress is not None:
-            raise AppError(409, "STORYBOARD_IN_PROGRESS", "이미 생성 중인 장면입니다.")
+    )
+    if in_progress is not None:
+        raise AppError(409, "STORYBOARD_IN_PROGRESS", "이미 생성 중인 장면입니다.")
 
     previous = db.scalar(
         select(Storyboard)
@@ -389,8 +403,12 @@ def create_storyboard_revision(
     db.refresh(storyboard)
     db.refresh(job)
 
+    # 다시 만들기(수정 요청 없음)는 기존 이미지를 고치지 않고 원래 프롬프트로 새로 그린다
+    source_image_key = (
+        None if body.regenerate and not body.image_instruction else previous.image_key
+    )
     background_tasks.add_task(
-        regenerate_scene_image, video_id, body.scene_index, storyboard.id, job.id, previous.image_key
+        regenerate_scene_image, video_id, body.scene_index, storyboard.id, job.id, source_image_key
     )
     return {"generationId": job.id, "description": storyboard.description, "durationSec": storyboard.duration_sec}
 
