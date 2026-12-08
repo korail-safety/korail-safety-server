@@ -9,8 +9,8 @@ from urllib.parse import quote
 
 import boto3
 from botocore.client import BaseClient
-from botocore.exceptions import ClientError
 from botocore.config import Config
+from botocore.exceptions import ClientError
 
 from app.core.config import settings
 
@@ -33,21 +33,28 @@ def upload_bytes(key: str, data: bytes, content_type: str) -> None:
     _client().put_object(Bucket=settings.s3_bucket, Key=key, Body=data, ContentType=content_type)
 
 
+def object_exists(key: str) -> bool:
+    """Check the configured store, not the external renderer's export destination."""
+    try:
+        result = _client().head_object(Bucket=settings.s3_bucket, Key=key)
+        return result.get("ContentLength", 0) > 0
+    except ClientError as exc:
+        if exc.response.get("Error", {}).get("Code") in {"404", "NoSuchKey", "NotFound"}:
+            return False
+        raise
+
+
+def upload_fileobj(key: str, fileobj, content_type: str) -> None:
+    _client().upload_fileobj(
+        fileobj, settings.s3_bucket, key, ExtraArgs={"ContentType": content_type},
+    )
+
+
 def read_bytes(key: str) -> bytes:
     """파일 내용을 통째로 읽는다 (예: 분석할 때 보고서 PDF)"""
     response = _client().get_object(Bucket=settings.s3_bucket, Key=key)
     return response["Body"].read()
 
-def exists(key: str) -> bool:
-    """해당 key로 된 파일이 실제로 S3에 있는지 확인한다."""
-    try:
-        _client().head_object(Bucket=settings.s3_bucket, Key=key)
-        return True
-    except ClientError as e:
-        code = e.response.get("Error", {}).get("Code", "")
-        if code in ("404", "NoSuchKey", "NotFound"):
-            return False
-        raise
 
 def delete(key: str) -> None:
     _client().delete_object(Bucket=settings.s3_bucket, Key=key)

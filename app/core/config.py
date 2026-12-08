@@ -44,6 +44,7 @@ class Settings(BaseSettings):
     internal_api_token: str = "change-me"          # ← Make(자동화)
     make_generation_webhook_url: str = ""          # ← Make(자동화)
     public_base_url: str = ""                      # ← Make(자동화)
+    make_file_gateway: bool = False
 
     @property
     def is_production(self) -> bool:
