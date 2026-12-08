@@ -137,7 +137,12 @@ def generation_callback(payload: GenerationCallbackPayload, db: DbSession):
     if job is None:
         raise HTTPException(404, "job not found")
     video = db.get(Video, job.video_id)
-    if payload.status == "COMPLETED":
+    upload_missing = (
+        payload.status == "COMPLETED"
+        and payload.video_key is not None
+        and not storage.exists(payload.video_key)
+    )
+    if payload.status == "COMPLETED" and not upload_missing:
         job.status = JobStatus.COMPLETED
         job.error_code = None          # ← 추가: 이전 실패 기록 지우기
         job.progress = 100
@@ -157,7 +162,7 @@ def generation_callback(payload: GenerationCallbackPayload, db: DbSession):
             job.scene_results = results
     else:
         job.status = JobStatus.FAILED
-        job.error_code = payload.error_code
+        job.error_code = "E-305" if upload_missing else payload.error_code
     job.finished_at = datetime.now(UTC)
     db.commit()
     return {"ok": True}

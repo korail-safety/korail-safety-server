@@ -18,8 +18,8 @@ from app.models.storyboard import Storyboard
 
 logger = logging.getLogger(__name__)
 
-# 16:9. 848x480은 OpenAI 최소 픽셀 기준 미달로 400 에러 (Invalid size) → 1536x864 (16의 배수, 약 130만 픽셀)
-IMAGE_SIZE = "1536x864"
+# 9:16 세로형. 848x480은 OpenAI 최소 픽셀 기준 미달로 400 에러 (Invalid size) → 864x1536 (16의 배수, 약 130만 픽셀)
+IMAGE_SIZE = "864x1536"
 IMAGE_QUALITY = "low" if settings.app_env != "production" else "auto"
 CHARACTER_SHEET_PREFIX = "assets/characters/"
 TEXT_MODEL = "gpt-5.6-luna"  # analysis_service.py의 MODEL과 동일

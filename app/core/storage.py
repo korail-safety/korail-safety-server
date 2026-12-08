@@ -9,6 +9,7 @@ from urllib.parse import quote
 
 import boto3
 from botocore.client import BaseClient
+from botocore.exceptions import ClientError
 from botocore.config import Config
 
 from app.core.config import settings
@@ -37,6 +38,16 @@ def read_bytes(key: str) -> bytes:
     response = _client().get_object(Bucket=settings.s3_bucket, Key=key)
     return response["Body"].read()
 
+def exists(key: str) -> bool:
+    """해당 key로 된 파일이 실제로 S3에 있는지 확인한다."""
+    try:
+        _client().head_object(Bucket=settings.s3_bucket, Key=key)
+        return True
+    except ClientError as e:
+        code = e.response.get("Error", {}).get("Code", "")
+        if code in ("404", "NoSuchKey", "NotFound"):
+            return False
+        raise
 
 def delete(key: str) -> None:
     _client().delete_object(Bucket=settings.s3_bucket, Key=key)
