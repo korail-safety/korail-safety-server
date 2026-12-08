@@ -185,10 +185,11 @@ def intro_callback(payload: IntroCallbackPayload, db: DbSession):
     if job is None:
         raise HTTPException(404, "job not found")
     video = db.get(Video, job.video_id)
-    upload_missing = (
-        payload.status == "COMPLETED"
-        and payload.video_key is not None
-        and not storage.exists(payload.video_key)
+    if video is None:
+        raise HTTPException(404, "video not found")
+    # 완료인데 videoKey가 없으면 video_key를 None으로 덮어써 본편까지 잃으므로 실패로 본다
+    upload_missing = payload.status == "COMPLETED" and (
+        payload.video_key is None or not storage.exists(payload.video_key)
     )
     job.finished_at = datetime.now(UTC)
     if payload.status == "COMPLETED" and not upload_missing:
