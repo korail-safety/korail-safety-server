@@ -1,3 +1,4 @@
+import logging
 from datetime import UTC, datetime
 
 from fastapi import APIRouter, Depends, HTTPException
@@ -7,6 +8,9 @@ from app.api.deps import DbSession, verify_internal_token
 from app.core import make_files, storage
 from app.models.job import Job, JobStatus
 from app.models.video import Video
+from app.services.final_video import ensure_final_video
+
+logger = logging.getLogger(__name__)
 
 router = APIRouter(prefix="/internal", tags=["internal"], dependencies=[Depends(verify_internal_token)])
 
@@ -96,6 +100,16 @@ def report_generation_step(payload: StepUpdatePayload, db: DbSession):
     job = db.get(Job, payload.generation_id)
     if job is None:
         raise HTTPException(404, "job not found")
+    if payload.step in STEP_DEFAULT_PROGRESS:
+        results = job.scene_results or {}
+        # A polling timeout must not send an empty/partial scene list to rendering.
+        if not results or any(
+            not (
+                scene.get("status") == "COMPLETED" and scene.get("sceneVideoUrl")
+            ) and not storage.object_exists(f"scenes/{job.video_id}/{job.id}/{index}.mp4")
+            for index, scene in results.items()
+        ):
+            raise HTTPException(409, "all scene videos must be stored before narration or merge")
     job.step = payload.step
     if payload.progress is not None:
         # Make가 직접 보낸 값이 우선
@@ -127,6 +141,7 @@ class GenerationCallbackPayload(CamelModel):
     generation_id: int
     status: str
     video_key: str | None = None
+    video_url: str | None = None
     duration_sec: int | None = None
     error_code: str | None = None
     scenes: list[SceneResultPayload] | None = None
@@ -137,7 +152,19 @@ def generation_callback(payload: GenerationCallbackPayload, db: DbSession):
     if job is None:
         raise HTTPException(404, "job not found")
     video = db.get(Video, job.video_id)
+    if video is None:
+        raise HTTPException(404, "video not found")
     if payload.status == "COMPLETED":
+        if not payload.video_key:
+            raise HTTPException(400, "videoKey is required for completion")
+        try:
+            ensure_final_video(job.id, payload.video_key, payload.video_url)
+        except ValueError as exc:
+            raise HTTPException(400, str(exc)) from exc
+        except Exception as exc:
+            logger.error("Final video persistence failed for job %s: %s", job.id, type(exc).__name__)
+            # No COMPLETED state or key is committed before the file is available.
+            raise HTTPException(503, "final video is not stored yet; retry callback") from exc
         job.status = JobStatus.COMPLETED
         job.error_code = None          # ← 추가: 이전 실패 기록 지우기
         job.progress = 100
