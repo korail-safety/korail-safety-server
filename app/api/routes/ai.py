@@ -26,7 +26,7 @@ from app.ai.schemas import (
 from app.ai.storyboard_schemas import StoryboardResponse, StoryboardRevisionRequest, StoryboardScene
 from app.ai.storyboard_service import CHARS_PER_SECOND, generate_storyboard, regenerate_scene_image
 from app.api.deps import CurrentUser
-from app.core import storage
+from app.core import make_files, storage
 from app.core.config import settings  # ← 새로 추가 (app.core로 시작하는 줄들 근처)
 from app.core.database import SessionLocal, get_db
 from app.core.errors import AppError
@@ -527,13 +527,13 @@ def trigger_generation(
             scenes_payload.append({
                 "index": index,
                 "needsGeneration": True,
-                "imageUrl": storage.presigned_url(sb.image_key) if sb.image_key else None,
+                "imageUrl": make_files.download_url(sb.image_key) if sb.image_key else None,
                 "imagePrompt": sb.prompt,
                 "existingSceneVideoUrl": None,
                 "description": sb.description,
                 "durationSec": sb.duration_sec,
                 "videoPrompt": sb.video_prompt,
-                "characterSheetUrls": [storage.presigned_url(k) for k in (sb.character_keys or [])],
+                "characterSheetUrls": [make_files.download_url(k) for k in (sb.character_keys or [])],
             })
             #스토리보드 기록 추가
             new_scene_results[str(index)] = {

@@ -4,7 +4,7 @@ from fastapi import APIRouter, Depends, HTTPException
 
 from app.ai.schemas import CamelModel
 from app.api.deps import DbSession, verify_internal_token
-from app.core import storage
+from app.core import make_files, storage
 from app.models.job import Job, JobStatus
 from app.models.video import Video
 
@@ -73,7 +73,7 @@ def issue_scene_upload_url(payload: UploadUrlRequest, db: DbSession):
         raise HTTPException(404, "job not found")
 
     key = f"scenes/{job.video_id}/{job.id}/{payload.index}.mp4"
-    upload_url = storage.presigned_upload_url(key, payload.content_type, expires_in=900)
+    upload_url = make_files.upload_url(key, payload.content_type, expires_in=900)
 
     # Make는 장면 영상을 다 만든 뒤 업로드 주소를 받으러 오므로, 이때 그 장면을 완료로 보고 진행률을 올린다
     results = dict(job.scene_results or {})
@@ -113,7 +113,7 @@ def issue_scene_download_url(payload: DownloadUrlRequest):
     if not payload.key.startswith("scenes/"):
         raise HTTPException(400, "invalid key")
 
-    download_url = storage.presigned_url(payload.key, expires_in=3600)
+    download_url = make_files.download_url(payload.key, expires_in=3600)
     return {
         "downloadUrl": download_url,
         "expiresInSeconds": 3600,
