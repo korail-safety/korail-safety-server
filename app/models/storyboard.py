@@ -25,7 +25,6 @@ class Storyboard(CreatedAtMixin, Base):
     video_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("videos.id", ondelete="CASCADE"))
     scene_index = mapped_column(Integer, nullable=False)  # 1부터 시작
     revision: Mapped[int] = mapped_column(Integer)
-    section: Mapped[str | None] = mapped_column(String(32), nullable=True)
     # 현재 장면의 영어 이미지 프롬프트
     prompt: Mapped[str | None] = mapped_column(Text)
     image_key: Mapped[str | None] = mapped_column(String(500))

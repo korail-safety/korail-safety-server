@@ -8,8 +8,7 @@ from app.models import Base
 
 config = context.config
 # 접속 주소는 .env 의 DATABASE_URL 을 쓴다
-# ConfigParser interprets percent signs; preserve URL-encoded socket paths/passwords.
-config.set_main_option("sqlalchemy.url", settings.database_url.replace("%", "%%"))
+config.set_main_option("sqlalchemy.url", settings.database_url)
 
 if config.config_file_name is not None:
     fileConfig(config.config_file_name)
