@@ -3,6 +3,7 @@ from pydantic import Field, model_validator
 from typing import Self
 from app.ai.schemas import CamelModel
 
+CHARACTER_ROLES = ["engineer", "station_master", "controller"]
 
 class StoryboardScene(CamelModel):
     index: int
@@ -60,7 +61,7 @@ SCENE_BREAKDOWN_SCHEMA = {
                 "properties": {
                     "key": {
                         "type": "string",
-                        "enum": ["engineer", "station_master", "controller"],
+                        "enum": CHARACTER_ROLES,
                     },
                     "description": {"type": "string"},
                 },
@@ -108,7 +109,7 @@ SCENE_BREAKDOWN_SCHEMA = {
                         "description": "이 장면에 등장하는 인물의 key 목록(해당하는 것만, 없으면 빈 배열)",
                         "items": {
                             "type": "string",
-                            "enum": ["engineer", "station_master", "controller"],
+                            "enum": CHARACTER_ROLES,
                         },
                     },
                     "duration_sec": {

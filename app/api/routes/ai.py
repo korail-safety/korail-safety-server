@@ -417,7 +417,7 @@ def create_storyboard_revision(
         None if body.regenerate and not body.image_instruction else previous.image_key
     )
     background_tasks.add_task(
-        regenerate_scene_image, video_id, body.scene_index, storyboard.id, job.id, source_image_key
+        regenerate_scene_image, video_id, body.scene_index, storyboard.id, job.id, source_image_key, storyboard.character_keys
     )
     return {"generationId": job.id, "description": storyboard.description, "durationSec": storyboard.duration_sec}
 

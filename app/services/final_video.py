@@ -11,13 +11,17 @@ MAX_FINAL_VIDEO_BYTES = 512 * 1024 * 1024
 RENDER_HOSTS = frozenset({"json2video-cdn1.s3.amazonaws.com"})
 
 
+class FinalVideoMissingError(RuntimeError):
+    """No stored file or render URL is available to recover the completed video."""
+
+
 def ensure_final_video(generation_id: int, key: str, source_url: str | None) -> None:
     if key != f"videos/{generation_id}/final.mp4":
         raise ValueError("Unexpected final video key")
     if storage.object_exists(key):
         return  # Repeated callbacks must not redownload or overwrite a completed file.
     if not source_url:
-        raise RuntimeError("Final video is not stored and the render URL is missing")
+        raise FinalVideoMissingError("Final video is not stored and the render URL is missing")
 
     url = urlsplit(source_url)
     if (

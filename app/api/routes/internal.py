@@ -8,7 +8,7 @@ from app.api.deps import DbSession, verify_internal_token
 from app.core import make_files, storage
 from app.models.job import Job, JobStatus
 from app.models.video import Video
-from app.services.final_video import ensure_final_video
+from app.services.final_video import FinalVideoMissingError, ensure_final_video
 
 logger = logging.getLogger(__name__)
 
@@ -154,17 +154,22 @@ def generation_callback(payload: GenerationCallbackPayload, db: DbSession):
     video = db.get(Video, job.video_id)
     if video is None:
         raise HTTPException(404, "video not found")
+    upload_missing = False
     if payload.status == "COMPLETED":
         if not payload.video_key:
             raise HTTPException(400, "videoKey is required for completion")
         try:
             ensure_final_video(job.id, payload.video_key, payload.video_url)
+        except FinalVideoMissingError:
+            # Preserve E-305 for missing uploads that have no recovery source.
+            upload_missing = True
         except ValueError as exc:
             raise HTTPException(400, str(exc)) from exc
         except Exception as exc:
             logger.error("Final video persistence failed for job %s: %s", job.id, type(exc).__name__)
             # No COMPLETED state or key is committed before the file is available.
             raise HTTPException(503, "final video is not stored yet; retry callback") from exc
+    if payload.status == "COMPLETED" and not upload_missing:
         job.status = JobStatus.COMPLETED
         job.error_code = None          # ← 추가: 이전 실패 기록 지우기
         job.progress = 100
@@ -184,7 +189,7 @@ def generation_callback(payload: GenerationCallbackPayload, db: DbSession):
             job.scene_results = results
     else:
         job.status = JobStatus.FAILED
-        job.error_code = payload.error_code
+        job.error_code = "E-305" if upload_missing else payload.error_code
     job.finished_at = datetime.now(UTC)
     db.commit()
     return {"ok": True}

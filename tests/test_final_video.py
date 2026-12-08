@@ -3,7 +3,9 @@ from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
 
 from fastapi import HTTPException
+from botocore.exceptions import ClientError
 
+from app.core import storage
 from app.api.routes.internal import (
     GenerationCallbackPayload, StepUpdatePayload, generation_callback, report_generation_step,
 )
@@ -120,6 +122,72 @@ class FinalVideoTests(unittest.TestCase):
         self.assertEqual(video.video_key, "videos/159/final.mp4")
         self.assertEqual(video.duration_sec, 32)
         db.commit.assert_called_once()
+
+    @patch("app.services.final_video.httpx.stream")
+    @patch("app.services.final_video.storage.object_exists", return_value=False)
+    def test_callback_missing_upload_without_source_is_e305(self, exists, stream):
+        job = SimpleNamespace(id=159, video_id="video", status="IN_PROGRESS", progress=90)
+        video = SimpleNamespace(video_key=None)
+        db = MagicMock()
+        db.get.side_effect = [job, video]
+        generation_callback(GenerationCallbackPayload(
+            generation_id=159, status="COMPLETED", video_key="videos/159/final.mp4",
+        ), db)
+        self.assertEqual(job.status, "FAILED")
+        self.assertEqual(job.error_code, "E-305")
+        self.assertEqual(job.progress, 90)
+        self.assertIsNotNone(job.finished_at)
+        self.assertIsNone(video.video_key)
+        stream.assert_not_called()
+        db.commit.assert_called_once()
+
+    @patch("app.services.final_video.httpx.stream")
+    @patch("app.services.final_video.storage.object_exists", return_value=True)
+    def test_callback_existing_upload_without_source_clears_e305(self, exists, stream):
+        job = SimpleNamespace(id=159, video_id="video", status="FAILED", error_code="E-305", progress=90)
+        video = SimpleNamespace(video_key=None)
+        db = MagicMock()
+        db.get.side_effect = [job, video]
+        generation_callback(GenerationCallbackPayload(
+            generation_id=159, status="COMPLETED", video_key="videos/159/final.mp4", duration_sec=32,
+        ), db)
+        self.assertEqual(job.status, "COMPLETED")
+        self.assertIsNone(job.error_code)
+        self.assertEqual(job.progress, 100)
+        self.assertEqual(video.video_key, "videos/159/final.mp4")
+        stream.assert_not_called()
+        db.commit.assert_called_once()
+
+    @patch("app.api.routes.internal.ensure_final_video")
+    def test_failed_callback_preserves_provider_error_without_storage_check(self, ensure):
+        job = SimpleNamespace(id=159, video_id="video", status="IN_PROGRESS", progress=90)
+        video = SimpleNamespace(video_key=None)
+        db = MagicMock()
+        db.get.side_effect = [job, video]
+        generation_callback(GenerationCallbackPayload(
+            generation_id=159, status="FAILED", error_code="E-303",
+        ), db)
+        self.assertEqual(job.status, "FAILED")
+        self.assertEqual(job.error_code, "E-303")
+        self.assertIsNone(video.video_key)
+        ensure.assert_not_called()
+        db.commit.assert_called_once()
+
+    @patch("app.core.storage._client")
+    def test_empty_missing_and_inaccessible_objects_are_distinguished(self, client):
+        head = client.return_value.head_object
+        for size in (0, 12):
+            with self.subTest(size=size):
+                head.return_value = {"ContentLength": size}
+                self.assertEqual(storage.object_exists("video.mp4"), size > 0)
+        for code in ("404", "NoSuchKey", "NotFound", "AccessDenied"):
+            with self.subTest(code=code):
+                head.side_effect = ClientError({"Error": {"Code": code}}, "HeadObject")
+                if code == "AccessDenied":
+                    with self.assertRaises(ClientError):
+                        storage.object_exists("video.mp4")
+                else:
+                    self.assertFalse(storage.object_exists("video.mp4"))
 
 
 if __name__ == "__main__":
