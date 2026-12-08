@@ -8,7 +8,6 @@ from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
 from app.ai.analysis_service import run_analysis
-from app.ai.intro_card import prepare_intro_scene_prefix
 
 #분석용
 from app.ai.schemas import (
@@ -25,13 +24,9 @@ from app.ai.schemas import (
 
 #스토리보드용
 from app.ai.storyboard_schemas import StoryboardResponse, StoryboardRevisionRequest, StoryboardScene
-from app.ai.storyboard_service import generate_storyboard, regenerate_scene_image
-from app.ai.video_plan import (
-    MAX_CLIP_SECONDS, build_generation_clips, estimate_duration, voice_elements_by_index,
-)
-from app.ai.section_labels import section_elements_by_index
+from app.ai.storyboard_service import CHARS_PER_SECOND, generate_storyboard, regenerate_scene_image
 from app.api.deps import CurrentUser
-from app.core import make_files, storage
+from app.core import storage
 from app.core.config import settings  # ← 새로 추가 (app.core로 시작하는 줄들 근처)
 from app.core.database import SessionLocal, get_db
 from app.core.errors import AppError
@@ -375,16 +370,12 @@ def create_storyboard_revision(
     new_duration_sec = previous.duration_sec
     if body.narration:
         new_description = body.narration
-        # 초기 장면 구성과 동일하게 낭독 예상 시간을 올림하고 1초 여유를 둔다.
-        new_duration_sec = estimate_duration(body.narration, previous.duration_sec or 0)
-        if new_duration_sec > MAX_CLIP_SECONDS:
-            raise AppError(400, "NARRATION_TOO_LONG", "한 장면의 낭독 시간이 30초를 넘습니다. 나레이션을 나누거나 간결하게 수정해 주세요.")
+        new_duration_sec = max(2, min(30, len(body.narration) // CHARS_PER_SECOND))
 
     storyboard = Storyboard(
         video_id=video_id,
         scene_index=body.scene_index,
         revision=previous.revision + 1,
-        section=previous.section,
         prompt=previous.prompt,
         image_revision_request=body.image_instruction,
         motion_revision_request=body.motion_instruction,
@@ -421,18 +412,14 @@ def create_storyboard_revision(
     )
     return {"generationId": job.id, "description": storyboard.description, "durationSec": storyboard.duration_sec}
 
-def _send_generation_webhook(job_id: int, video_id: UUID, scenes: list[dict], intro_title: str | None = None) -> None:
+def _send_generation_webhook(job_id: int, video_id: UUID, scenes: list[dict]) -> None:
     try:
-        intro_prefix = prepare_intro_scene_prefix(intro_title)
         response = httpx.post(
             settings.make_generation_webhook_url,
             json={
                 "generationId": job_id,
                 "videoId": str(video_id),
                 "scenes": scenes,
-                "voiceElementsByIndex": voice_elements_by_index(scenes),
-                "sectionElementsByIndex": section_elements_by_index(scenes),
-                "introScenePrefix": intro_prefix,
                 "progressCallbackUrl": f"{settings.public_base_url}/internal/generation/progress",
                 "finalCallbackUrl": f"{settings.public_base_url}/internal/generation/callback",
                 "internalToken": settings.internal_api_token,
@@ -443,7 +430,7 @@ def _send_generation_webhook(job_id: int, video_id: UUID, scenes: list[dict], in
             timeout=10,
         )
         response.raise_for_status()
-    except Exception:
+    except httpx.HTTPError:
         logger.exception("생성 웹훅 전송 실패 (job %s)", job_id)
         db = SessionLocal()
         try:
@@ -508,55 +495,58 @@ def trigger_generation(
     )
     previous_results = (previous_job.scene_results or {}) if previous_job else {}
 
-    try:
-        clips = build_generation_clips(latest_storyboards)
-    except ValueError as exc:
-        raise AppError(400, "INVALID_VIDEO_PLAN", str(exc)) from exc
-
-    scenes_payload = []
-    new_scene_results = {}
-    for clip in clips:
-        index = clip["index"]
-        cached = previous_results.get(str(index))
-        reuse = bool(
-            cached
-            and cached.get("status") == "COMPLETED"
-            and cached.get("sceneVideoUrl")
-            and cached.get("planFingerprint") == clip["planFingerprint"]
-        )
-        image_keys = clip["imageKeys"]
-        scenes_payload.append({
-            "index": index,
-            "needsGeneration": not reuse,
-            "imageUrl": None if reuse else make_files.download_url(image_keys[0]),
-            "imagePrompt": None if reuse else clip["imagePrompt"],
-            "existingSceneVideoUrl": cached["sceneVideoUrl"] if reuse else None,
-            "description": clip["description"],
-            "durationSec": clip["durationSec"],
-            "videoPrompt": None if reuse else clip["videoPrompt"],
-            # Legacy Make field name: additional storyboard + character references.
-            "characterSheetUrls": [] if reuse else [make_files.download_url(k) for k in image_keys[1:]],
-            "narrationSegments": clip["narrationSegments"],
-        })
-        new_scene_results[str(index)] = cached if reuse else {
-            "status": "IN_PROGRESS", "sceneVideoUrl": None, "errorCode": None,
-            "storyboardIds": clip["storyboardIds"],
-            "planFingerprint": clip["planFingerprint"],
-        }
-
     job = Job(video_id=video_id, type=JobType.GENERATION, status=JobStatus.IN_PROGRESS)
     db.add(job)
     video.stage = VideoStage.GENERATION
     db.commit()
     db.refresh(job)
 
+    scenes_payload = []
+    new_scene_results = {}
+    for sb in latest_storyboards:
+        index = sb.scene_index
+        cached = previous_results.get(str(index))
+        reuse = (
+            cached is not None
+            and cached.get("status") == "COMPLETED"
+            and cached.get("storyboardId") == sb.id
+        )
+        if reuse:
+            scenes_payload.append({
+                "index": index,
+                "needsGeneration": False,
+                "imageUrl": None,
+                "imagePrompt": None,
+                "existingSceneVideoUrl": cached.get("sceneVideoUrl"),
+                "description": sb.description,
+                "videoPrompt": None, "characterSheetUrls": [],
+                "durationSec": sb.duration_sec,
+            })
+            new_scene_results[str(index)] = cached
+        else:
+            scenes_payload.append({
+                "index": index,
+                "needsGeneration": True,
+                "imageUrl": storage.presigned_url(sb.image_key) if sb.image_key else None,
+                "imagePrompt": sb.prompt,
+                "existingSceneVideoUrl": None,
+                "description": sb.description,
+                "durationSec": sb.duration_sec,
+                "videoPrompt": sb.video_prompt,
+                "characterSheetUrls": [storage.presigned_url(k) for k in (sb.character_keys or [])],
+            })
+            #스토리보드 기록 추가
+            new_scene_results[str(index)] = {
+            "status": "IN_PROGRESS",
+            "sceneVideoUrl": None,
+            "errorCode": None,
+            "storyboardId": sb.id,
+            }
+
     job.scene_results = new_scene_results
     db.commit()
 
-    background_tasks.add_task(
-        _send_generation_webhook, job.id, video_id, scenes_payload,
-        video.suggested_title or video.title,
-    )
+    background_tasks.add_task(_send_generation_webhook, job.id, video_id, scenes_payload)
     return {"generationId": job.id}
 
 #(상태확인용)가장 최근 generation job의 status/error_code만 보여줌
