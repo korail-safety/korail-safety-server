@@ -8,6 +8,8 @@ from app.core import storage
 from app.models.job import Job, JobStatus
 from app.models.video import Video
 
+from app.services import library as library_service
+
 router = APIRouter(prefix="/internal", tags=["internal"], dependencies=[Depends(verify_internal_token)])
 
 # 진행률(0~100) 배분: 장면 영상 만들기가 제일 오래 걸려서 0~70%를 준다
@@ -147,6 +149,7 @@ def generation_callback(payload: GenerationCallbackPayload, db: DbSession):
         job.error_code = None          # ← 추가: 이전 실패 기록 지우기
         job.progress = 100
         video.video_key = payload.video_key
+        video.body_video_key = payload.video_key   # ← 추가: 최종 영상(인트로x) 원본도 같이 보관
         video.duration_sec = payload.duration_sec
 
         if payload.scenes:
@@ -165,4 +168,41 @@ def generation_callback(payload: GenerationCallbackPayload, db: DbSession):
         job.error_code = "E-305" if upload_missing else payload.error_code
     job.finished_at = datetime.now(UTC)
     db.commit()
+    return {"ok": True}
+
+
+
+class IntroCallbackPayload(CamelModel):
+    generation_id: int
+    status: str
+    video_key: str | None = None
+    duration_sec: int | None = None
+    error_code: str | None = None
+
+@router.post("/intro/callback")
+def intro_callback(payload: IntroCallbackPayload, db: DbSession):
+    job = db.get(Job, payload.generation_id)
+    if job is None:
+        raise HTTPException(404, "job not found")
+    video = db.get(Video, job.video_id)
+    upload_missing = (
+        payload.status == "COMPLETED"
+        and payload.video_key is not None
+        and not storage.exists(payload.video_key)
+    )
+    job.finished_at = datetime.now(UTC)
+    if payload.status == "COMPLETED" and not upload_missing:
+        job.status = JobStatus.COMPLETED
+        job.error_code = None
+        job.progress = 100
+        video.video_key = payload.video_key
+        video.duration_sec = payload.duration_sec
+        db.commit()
+        library_service.save_video(
+            db, video.created_by, video.id, video.title, video.accident_type.name
+        )
+    else:
+        job.status = JobStatus.FAILED
+        job.error_code = "E-305" if upload_missing else payload.error_code
+        db.commit()
     return {"ok": True}

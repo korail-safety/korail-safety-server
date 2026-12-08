@@ -133,7 +133,7 @@ def save_video(
         raise AppError(404, "VIDEO_NOT_FOUND", "영상을 찾을 수 없습니다.")
     if video.created_by != user_id:
         raise AppError(403, "FORBIDDEN", "본인 영상만 접근할 수 있습니다.")
-    if video.stage not in (VideoStage.GENERATION, VideoStage.COMPLETED):
+    if video.stage not in (VideoStage.GENERATION, VideoStage.INTRO, VideoStage.COMPLETED): # ← INTRO 추가
         raise AppError(409, "INVALID_STAGE", "지금 단계에서는 저장할 수 없습니다.")
     if video.video_key is None:
         raise AppError(409, "VIDEO_NOT_READY", "아직 완성된 영상이 없습니다.")

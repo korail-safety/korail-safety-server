@@ -15,6 +15,7 @@ class VideoStage(StrEnum):
     ANALYSIS = "ANALYSIS"
     STORYBOARD = "STORYBOARD"
     GENERATION = "GENERATION"
+    INTRO = "INTRO"
     COMPLETED = "COMPLETED"
 
 
@@ -24,6 +25,7 @@ class JobType(StrEnum):
     ANALYSIS = "ANALYSIS"
     STORYBOARD = "STORYBOARD"
     GENERATION = "GENERATION"
+    INTRO = "INTRO"
 
 
 class JobStatus(StrEnum):
