@@ -36,6 +36,7 @@ class Video(TimestampMixin, Base):
     suggested_title: Mapped[str | None] = mapped_column(String(100)) 
     is_draft: Mapped[bool] = mapped_column(Boolean, default=False, server_default=false())
     draft_saved_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    body_video_key: Mapped[str | None] = mapped_column(String(500))  # ← 추가: 인트로 안 붙은 본편 원본 키
     video_key: Mapped[str | None] = mapped_column(String(500))
     thumbnail_key: Mapped[str | None] = mapped_column(String(500))
     duration_sec: Mapped[int | None] = mapped_column(Integer)

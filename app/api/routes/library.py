@@ -1,8 +1,22 @@
+import logging
+from datetime import UTC, datetime
+import httpx
+from app.ai.schemas import GenerationStatusResponse
+from app.core.config import settings
+from app.core.database import SessionLocal
+from app.core.errors import AppError
+from app.models.enums import JobStatus, JobType, VideoStage
+from app.models.job import Job
+from app.services import accident_type as accident_type_service
+logger = logging.getLogger(__name__)
+from sqlalchemy import select
+
+
 import uuid
 from pathlib import PurePath
 from typing import Annotated
 
-from fastapi import APIRouter, Query, Response, status
+from fastapi import APIRouter, BackgroundTasks, Query, Response, status
 
 from app.api.deps import CurrentUser, DbSession
 from app.core import storage
@@ -90,13 +104,93 @@ def delete_library_video(video_id: uuid.UUID, user: CurrentUser, db: DbSession) 
     library_service.delete_video(db, user.id, video_id)
     return Response(status_code=status.HTTP_204_NO_CONTENT)
 
+def _send_intro_webhook(job_id: int, video_id: uuid.UUID, title: str, body_video_url: str, background_image_url: str) -> None:
+    try:
+        response = httpx.post(
+            settings.make_generation_webhook_url,
+            json={
+                "type": "introMerge",
+                "generationId": job_id,
+                "videoId": str(video_id),
+                "title": title,
+                "bodyVideoUrl": body_video_url,
+                "backgroundImageUrl": background_image_url,
+                "finalCallbackUrl": f"{settings.public_base_url}/internal/intro/callback",
+                "internalToken": settings.internal_api_token,
+            },
+            headers={"X-Internal-Token": settings.internal_api_token},
+            timeout=10,
+        )
+        response.raise_for_status()
+    except httpx.HTTPError:
+        logger.exception("인트로 웹훅 전송 실패 (job %s)", job_id)
+        db = SessionLocal()
+        try:
+            job = db.get(Job, job_id)
+            if job is not None:
+                job.status = JobStatus.FAILED
+                job.error_code = "E-301"
+                job.finished_at = datetime.now(UTC)
+                db.commit()
+        finally:
+            db.close()
 
-@save_router.post("/{video_id}/save", response_model=LibraryVideo)
+@save_router.post("/{video_id}/save")
 def save_video(
-    video_id: uuid.UUID, body: UpdateVideoInfoRequest, user: CurrentUser, db: DbSession
-) -> LibraryVideo:
-    """완성 영상을 이름·사고 유형과 함께 라이브러리에 저장 (없는 유형 이름이면 새로 만든다)"""
-    video = library_service.save_video(
-        db, user.id, video_id, body.file_name, body.accident_type_name
+    video_id: uuid.UUID,
+    body: UpdateVideoInfoRequest,
+    background_tasks: BackgroundTasks,
+    user: CurrentUser,
+    db: DbSession,
+):
+    """완성 화면의 "저장하기": 제목·유형 확정 → 인트로 합치기 시작 (완료는 콜백에서 처리됨)"""
+    video = db.get(Video, video_id)
+    if video is None:
+        raise AppError(404, "VIDEO_NOT_FOUND", "영상을 찾을 수 없습니다.")
+    if video.created_by != user.id:
+        raise AppError(403, "FORBIDDEN", "본인 영상만 접근할 수 있습니다.")
+    if video.body_video_key is None:
+        raise AppError(409, "VIDEO_NOT_READY", "아직 완성된 본편 영상이 없습니다.")
+
+    in_progress = db.scalar(
+        select(Job).where(
+            Job.video_id == video_id, Job.type == JobType.INTRO, Job.status == JobStatus.IN_PROGRESS
+        )
     )
-    return _to_item(video)
+    if in_progress is not None:
+        raise AppError(409, "INTRO_IN_PROGRESS", "이미 처리 중입니다.")
+
+    video.title = body.file_name
+    video.accident_type = accident_type_service.find_or_create(db, user.id, body.accident_type_name)
+    video.stage = VideoStage.INTRO
+
+    job = Job(video_id=video_id, type=JobType.INTRO, status=JobStatus.IN_PROGRESS)
+    db.add(job)
+    db.commit()
+    db.refresh(job)
+
+    body_video_url = storage.presigned_url(video.body_video_key)
+    background_image_url = storage.presigned_url("assets/intro/template_vertical.png")
+    background_tasks.add_task(
+        _send_intro_webhook, job.id, video_id, video.title, body_video_url, background_image_url
+    )
+    return {"status": "PROCESSING"}
+
+
+@save_router.get("/{video_id}/save", response_model=GenerationStatusResponse)
+def get_save_status(video_id: uuid.UUID, user: CurrentUser, db: DbSession):
+    """저장(인트로 합치기) 진행 상태 폴링용"""
+    video = db.get(Video, video_id)
+    if video is None:
+        raise AppError(404, "VIDEO_NOT_FOUND", "영상을 찾을 수 없습니다.")
+    if video.created_by != user.id:
+        raise AppError(403, "FORBIDDEN", "본인 영상만 접근할 수 있습니다.")
+
+    job = db.scalar(
+        select(Job)
+        .where(Job.video_id == video_id, Job.type == JobType.INTRO)
+        .order_by(Job.started_at.desc())
+    )
+    if job is None:
+        raise AppError(404, "JOB_NOT_FOUND", "저장 작업이 없습니다.")
+    return GenerationStatusResponse(status=job.status, step=job.step, progress=job.progress, error_code=job.error_code)
