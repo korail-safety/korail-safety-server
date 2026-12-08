@@ -29,6 +29,7 @@ from app.ai.storyboard_service import generate_storyboard, regenerate_scene_imag
 from app.ai.video_plan import (
     MAX_CLIP_SECONDS, build_generation_clips, estimate_duration, voice_elements_by_index,
 )
+from app.ai.section_labels import section_elements_by_index
 from app.api.deps import CurrentUser
 from app.core import make_files, storage
 from app.core.config import settings  # ← 새로 추가 (app.core로 시작하는 줄들 근처)
@@ -430,6 +431,7 @@ def _send_generation_webhook(job_id: int, video_id: UUID, scenes: list[dict], in
                 "videoId": str(video_id),
                 "scenes": scenes,
                 "voiceElementsByIndex": voice_elements_by_index(scenes),
+                "sectionElementsByIndex": section_elements_by_index(scenes),
                 "introScenePrefix": intro_prefix,
                 "progressCallbackUrl": f"{settings.public_base_url}/internal/generation/progress",
                 "finalCallbackUrl": f"{settings.public_base_url}/internal/generation/callback",
