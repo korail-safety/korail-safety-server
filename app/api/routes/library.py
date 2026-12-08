@@ -149,6 +149,8 @@ def save_video(
         raise AppError(404, "VIDEO_NOT_FOUND", "영상을 찾을 수 없습니다.")
     if video.created_by != user.id:
         raise AppError(403, "FORBIDDEN", "본인 영상만 접근할 수 있습니다.")
+    if video.stage not in (VideoStage.GENERATION, VideoStage.COMPLETED):
+        raise AppError(409, "INVALID_STAGE", "지금 단계에서는 저장할 수 없습니다.")
     if video.body_video_key is None:
         raise AppError(409, "VIDEO_NOT_READY", "아직 완성된 본편 영상이 없습니다.")
 
@@ -162,7 +164,9 @@ def save_video(
 
     video.title = body.file_name
     video.accident_type = accident_type_service.find_or_create(db, user.id, body.accident_type_name)
-    video.stage = VideoStage.INTRO
+    # stage는 그대로 둔다 (GENERATION이면 임시저장 목록, COMPLETED면 라이브러리에 계속 보이게).
+    # INTRO로 바꾸면 인트로를 붙이는 동안·실패했을 때 어느 목록에도 안 보인다.
+    # 진행 상태는 INTRO Job으로 확인하고, 완료 콜백에서 save_video()가 COMPLETED로 바꾼다.
 
     job = Job(video_id=video_id, type=JobType.INTRO, status=JobStatus.IN_PROGRESS)
     db.add(job)
