@@ -8,6 +8,7 @@ from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
 from app.ai.analysis_service import run_analysis
+from app.ai.intro_card import prepare_intro_scene_prefix
 
 #분석용
 from app.ai.schemas import (
@@ -419,8 +420,9 @@ def create_storyboard_revision(
     )
     return {"generationId": job.id, "description": storyboard.description, "durationSec": storyboard.duration_sec}
 
-def _send_generation_webhook(job_id: int, video_id: UUID, scenes: list[dict]) -> None:
+def _send_generation_webhook(job_id: int, video_id: UUID, scenes: list[dict], intro_title: str | None = None) -> None:
     try:
+        intro_prefix = prepare_intro_scene_prefix(intro_title)
         response = httpx.post(
             settings.make_generation_webhook_url,
             json={
@@ -428,6 +430,7 @@ def _send_generation_webhook(job_id: int, video_id: UUID, scenes: list[dict]) ->
                 "videoId": str(video_id),
                 "scenes": scenes,
                 "voiceElementsByIndex": voice_elements_by_index(scenes),
+                "introScenePrefix": intro_prefix,
                 "progressCallbackUrl": f"{settings.public_base_url}/internal/generation/progress",
                 "finalCallbackUrl": f"{settings.public_base_url}/internal/generation/callback",
                 "internalToken": settings.internal_api_token,
@@ -550,6 +553,7 @@ def trigger_generation(
 
     background_tasks.add_task(
         _send_generation_webhook, job.id, video_id, scenes_payload,
+        video.suggested_title or video.title,
     )
     return {"generationId": job.id}
 

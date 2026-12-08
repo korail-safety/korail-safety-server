@@ -142,6 +142,7 @@ class VideoPlanTests(unittest.TestCase):
         clips = build_generation_clips([shot(1), shot(2)])
         with (
             patch("app.api.routes.ai.httpx.post") as post,
+            patch("app.api.routes.ai.prepare_intro_scene_prefix", return_value='{"duration":3},'),
         ):
             _send_generation_webhook(123, uuid4(), clips)
         payload = post.call_args.kwargs["json"]
