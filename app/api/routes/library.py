@@ -104,6 +104,19 @@ def delete_library_video(video_id: uuid.UUID, user: CurrentUser, db: DbSession) 
     library_service.delete_video(db, user.id, video_id)
     return Response(status_code=status.HTTP_204_NO_CONTENT)
 
+MAX_TITLE_LINE_CHARS = 13  # 인트로 제목 텍스트박스 기준(864px, Noto Sans KR 700 66px) 1차 추정치
+
+def wrap_title(title: str, max_chars: int) -> str:
+    """제목이 max_chars를 넘으면 공백(단어 경계) 중 앞/뒤 줄 글자수 차이가
+    가장 적은 지점을 '\n'으로 바꿔 두 줄로 만든다. 공백이 없으면 그대로 둔다."""
+    if len(title) <= max_chars:
+        return title
+    space_positions = [i for i, ch in enumerate(title) if ch == " "]
+    if not space_positions:
+        return title
+    best_pos = min(space_positions, key=lambda i: abs(2 * i - len(title) + 1))
+    return title[:best_pos] + "\n" + title[best_pos + 1:]
+
 def _send_intro_webhook(job_id: int, video_id: uuid.UUID, title: str, body_video_url: str, background_image_url: str) -> None:
     try:
         response = httpx.post(
@@ -176,7 +189,8 @@ def save_video(
     body_video_url = storage.presigned_url(video.body_video_key)
     background_image_url = storage.presigned_url("assets/intro/template_vertical.png")
     background_tasks.add_task(
-        _send_intro_webhook, job.id, video_id, video.title, body_video_url, background_image_url
+        _send_intro_webhook, job.id, video_id, wrap_title(video.title, MAX_TITLE_LINE_CHARS),
+        body_video_url, background_image_url
     )
     return {"status": "PROCESSING"}
 
