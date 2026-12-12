@@ -11,6 +11,7 @@ from sqlalchemy.orm import Session
 
 from app.ai.analysis_service import run_analysis
 from app.ai.openai_client import get_openai_client
+from app.services.json2video import legacy_heading_elements
 from app.services.narration import MAX_LINE_SECONDS, complete_line, record_line, time_shot
 
 #분석용
@@ -457,7 +458,11 @@ def _send_generation_webhook(job_id: int, video_id: UUID, scenes: list[dict]) ->
             if cues:
                 elements = [{"type": "audio", "src": storage.presigned_url(cue["audio_key"]),
                              "start": cue["start"]} for cue in cues]
-                voices[str(scene["index"])] = "".join("," + json.dumps(element) for element in elements)
+            elif scene.get("sectionHeading"):
+                elements = legacy_heading_elements(scene["description"], scene["sectionHeading"])
+            else:
+                continue
+            voices[str(scene["index"])] = "".join("," + json.dumps(element) for element in elements)
         response = httpx.post(
             settings.make_generation_webhook_url,
             json={
@@ -587,6 +592,7 @@ def trigger_generation(
                 "durationSec": sb.duration_sec, "sceneSourceKey": source_key,
             }
         if heading:
+            scenes_payload[-1]["sectionHeading"] = heading
             new_scene_results[str(index)] = {**new_scene_results[str(index)], "sectionHeading": heading}
 
     job.scene_results = new_scene_results

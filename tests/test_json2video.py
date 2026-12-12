@@ -6,7 +6,7 @@ from unittest.mock import Mock, patch
 from fastapi import HTTPException
 
 from app.api.routes import internal
-from app.services import json2video, video_duration
+from app.services import json2video
 
 
 def row(index, section, *, duration=5):
@@ -22,13 +22,14 @@ class SingleRenderTest(unittest.TestCase):
         first = row(1, "사건개요")
         first["narrationCues"].append({"text": '두 번째 "문장"', "section": "사고 원인",
                                        "audio_key": "second.wav", "start": 2.25, "seconds": 2})
-        with patch.object(json2video.storage, "download_file"), \
-                patch.object(json2video, "media_seconds", side_effect=[4, 6]), \
-                patch.object(json2video, "_last_frame_url", return_value="signed/still.png"), \
-                patch.object(json2video.storage, "presigned_url", side_effect=lambda key: "signed/" + key):
-            scenes = json2video.timed_scenes([first, row(2, "사고 원인")])
+        second = row(2, "사고 원인")
+        durations = {first["sceneSourceKey"]: 4, second["sceneSourceKey"]: 6}
+        with patch.object(json2video.storage, "presigned_url", side_effect=lambda key: "signed/" + key):
+            scenes = json2video.timed_scenes([first, second], durations)
         video, hold, audio, caption, heading, audio2, caption2, heading2 = scenes[0]["elements"]
-        self.assertEqual((hold["type"], hold["start"], hold["duration"], hold["src"]), ("image", 4, 1, "signed/still.png"))
+        self.assertEqual((hold["type"], hold["start"] + hold["duration"]), ("html", 5))
+        self.assertLessEqual(hold["start"], 4)
+        self.assertIn(video["src"], hold["html"])
         self.assertEqual((video["loop"], video["muted"]), (1, True))
         self.assertEqual(scenes[1]["elements"][0]["speed"], 1.2)
         self.assertEqual((caption["duration"], heading["duration"], audio2["start"]), (2.25, 2.25, 2.25))
@@ -42,7 +43,7 @@ class SingleRenderTest(unittest.TestCase):
                                           (1, row(2, "사고 원인"), True)]:
             with self.subTest(version=version, expected=expected):
                 rows = {"2": second, "1": row(1, "사건개요")}
-                job = SimpleNamespace(scene_results=rows, progress=80)
+                job = SimpleNamespace(scene_results=rows, progress=80, status=internal.JobStatus.IN_PROGRESS)
                 db = Mock()
                 db.get.return_value = job
                 payload = internal.StepUpdatePayload(generationId=9, step="MERGE_VIDEO", timedRenderVersion=version)
@@ -50,28 +51,52 @@ class SingleRenderTest(unittest.TestCase):
                     result = internal.report_generation_step(payload, db)
                 self.assertEqual("timedScenes" in result, expected)
                 if expected:
-                    build.assert_called_once_with([rows["1"], rows["2"]])
+                    build.assert_called_once_with([rows["1"], rows["2"]], {})
                     self.assertEqual(json.loads("[" + result["timedScenes"] + "]"), [{"duration": 5}])
                     self.assertTrue(all(r["timedRenderVersion"] == 1 for r in job.scene_results.values()))
                 else:
                     build.assert_not_called()
 
     def test_callback_accepts_only_existing_original_output_without_encoding(self):
-        job = SimpleNamespace(id=7, video_id="fixture", scene_results={
-            "1": {"durationSec": 5, "timedRenderVersion": 1}})
-        with patch.object(internal, "render_narrated_body") as old, patch.object(internal, "fit_render") as fit, \
-                patch.object(video_duration.storage, "exists", return_value=True) as exists, \
-                patch.object(video_duration.storage, "download_file"), patch.object(video_duration, "media_seconds", return_value=5):
-            self.assertEqual(internal._completed_render(job, "videos/7/final.mp4", 27), ("videos/7/final.mp4", 5))
-            self.assertIsNone(internal._completed_render(job, "videos/8/final.mp4", 27))
+        job = SimpleNamespace(id=7, scene_results={"1": {**row(1, "사건개요"), "timedRenderVersion": 1}})
+        payload = internal.GenerationCallbackPayload(generationId=7, status="COMPLETED",
+            videoKey="videos/7/final.mp4", durationSec=5, renderDurationSec=5)
+        with patch.object(internal.storage, "exists", return_value=True) as exists:
+            self.assertEqual(internal._completed_render(job, payload, 27), (payload.video_key, 5))
+            for key, seconds in [("videos/8/final.mp4", 5), (payload.video_key, 5.4),
+                                 (payload.video_key, 27.01), (payload.video_key, None)]:
+                with self.subTest(key=key, seconds=seconds):
+                    bad = payload.model_copy(update={"video_key": key, "render_duration_sec": seconds})
+                    self.assertIsNone(internal._completed_render(job, bad, 27))
+            self.assertIsNone(internal._completed_render(job, payload, 27, corrected=True))
+            fitted = payload.model_copy(update={"video_key": "videos/7/fitted.mp4"})
+            self.assertEqual(internal._completed_render(job, fitted, 27, corrected=True), (fitted.video_key, 5))
             exists.return_value = False
             with self.assertRaises(HTTPException) as err:
-                internal._completed_render(job, "videos/7/final.mp4", 27)
+                internal._completed_render(job, payload, 27)
             self.assertEqual(err.exception.status_code, 503)
-            old.assert_not_called()
-            fit.assert_not_called()
 
-    def test_rejects_wrong_actual_duration_instead_of_speeding_up_completed_body(self):
-        with patch.object(video_duration.storage, "download_file"), patch.object(video_duration, "media_seconds", return_value=27.4):
-            with self.assertRaises(ValueError):
-                video_duration.verify_timed_body("videos/7/final.mp4", 27, 27)
+    def test_missing_source_fails_only_the_current_job(self):
+        job = SimpleNamespace(status=internal.JobStatus.IN_PROGRESS, scene_results={"1": row(1, "사고 원인")})
+        db = Mock()
+        db.get.return_value = job
+        step = internal.StepUpdatePayload(generationId=7, step="MERGE_VIDEO", timedRenderVersion=1)
+        self.assertFalse(internal.report_generation_step(step, db)["ok"])
+        self.assertEqual(job.status, internal.JobStatus.FAILED)
+        self.assertFalse(internal.report_generation_step(step, db)["ok"])
+
+    def test_oversize_legacy_render_is_retimed_once_with_its_sound(self):
+        job = SimpleNamespace(id=7, video_id="fixture", scene_results={}, step=None)
+        payload = internal.RenderCallbackPayload(generationId=7, status="COMPLETED", videoKey="videos/7/final.mp4",
+            videoUrl="https://assets.json2video.com/test.mp4", durationSec=27, renderDurationSec=27.35)
+        with patch.object(internal.httpx, "post") as post:
+            self.assertTrue(internal._request_fit(job, payload, 27, False))
+            self.assertTrue(internal._request_fit(job, payload, 27, False))
+            self.assertFalse(internal._request_fit(job, payload, 27, True))
+            post.assert_called_once()
+            request = post.call_args.kwargs["json"]
+            self.assertIn("generation/callback?corrected=true", request["finalCallbackUrl"])
+            video = json.loads(request["fitScenes"])["elements"][0]
+            self.assertEqual(video["src"], payload.video_url)
+            self.assertGreater(video["speed"], 1)
+            self.assertFalse(video.get("muted", False))

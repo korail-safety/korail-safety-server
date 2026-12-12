@@ -1,24 +1,24 @@
 import json
-import logging
-import re
+import math
 from datetime import UTC, datetime
+from urllib.parse import urlsplit
 
+import httpx
 from fastapi import APIRouter, Depends, HTTPException
+from pydantic import Field, FiniteFloat
 
 from app.ai.schemas import CamelModel
 from app.api.deps import DbSession, verify_internal_token
 from app.core import storage
+from app.core.config import settings
 from app.core.video_timing import BODY_SECONDS, MAX_VIDEO_SECONDS
 from app.models.job import Job, JobStatus
+from app.models.enums import JobType
 from app.models.video import Video
 
 from app.services import library as library_service
 from app.services.json2video import timed_scenes
-from app.services.video_duration import fit_render, verify_timed_body
-from app.services.narrated_render import render_narrated_body
-from app.services.section_overlay import labeled_scene_key
 
-logger = logging.getLogger(__name__)
 
 router = APIRouter(prefix="/internal", tags=["internal"], dependencies=[Depends(verify_internal_token)])
 
@@ -78,6 +78,7 @@ class StepUpdatePayload(CamelModel):
     step: str
     progress: int | None = None
     timed_render_version: int | None = None
+    source_durations: dict[str, FiniteFloat] = Field(default_factory=dict)
 
 @router.post("/generation/upload-url")
 def issue_scene_upload_url(payload: UploadUrlRequest, db: DbSession):
@@ -109,12 +110,21 @@ def report_generation_step(payload: StepUpdatePayload, db: DbSession):
     job = db.get(Job, payload.generation_id, with_for_update=True)
     if job is None:
         raise HTTPException(404, "job not found")
+    if job.status in (JobStatus.FAILED, JobStatus.COMPLETED):
+        return {"ok": False}
     response = {"ok": True}
     rows = job.scene_results or {}
     if (payload.step == "MERGE_VIDEO" and payload.timed_render_version == 1
             and rows and all(row.get("narrationCues") for row in rows.values())):
         ordered = [rows[index] for index in sorted(rows, key=int)]
-        scenes = timed_scenes(ordered)
+        try:
+            scenes = timed_scenes(ordered, payload.source_durations)
+        except ValueError as exc:
+            job.status = JobStatus.FAILED
+            job.error_code = "E-305"
+            job.finished_at = datetime.now(UTC)
+            db.commit()
+            return {"ok": False, "errorCode": job.error_code, "message": str(exc)}
         # The Make aggregator supplies a comma-separated list inside the movie's scenes array.
         response["timedScenes"] = ",".join(json.dumps(scene, ensure_ascii=False) for scene in scenes)
         job.scene_results = {index: {**row, "timedRenderVersion": 1} for index, row in rows.items()}
@@ -131,22 +141,11 @@ class DownloadUrlRequest(CamelModel):
     key: str
 
 @router.post("/generation/download-url")
-def issue_scene_download_url(payload: DownloadUrlRequest, db: DbSession):
+def issue_scene_download_url(payload: DownloadUrlRequest):
     if not payload.key.startswith("scenes/"):
         raise HTTPException(400, "invalid key")
 
-    key = payload.key
-    match = re.fullmatch(r"scenes/([0-9a-f-]{36})/([0-9]{1,18})/([0-9]+)\.mp4", key)
-    if match:
-        video_id, job_id, index = match.groups()
-        job = db.get(Job, int(job_id))
-        if job and str(job.video_id) == video_id:
-            row = (job.scene_results or {}).get(index, {})
-            heading = row.get("sectionHeading")
-            if heading and not row.get("narrationCues"):
-                key = labeled_scene_key(key, heading)
-
-    download_url = storage.presigned_url(key, expires_in=3600)
+    download_url = storage.presigned_url(payload.key, expires_in=3600)
     return {
         "downloadUrl": download_url,
         "expiresInSeconds": 3600,
@@ -156,48 +155,86 @@ class SceneResultPayload(CamelModel):
     index: int
     scene_video_url: str
 
-class GenerationCallbackPayload(CamelModel):
+class RenderCallbackPayload(CamelModel):
     generation_id: int
     status: str
     video_key: str | None = None
+    video_url: str | None = None
     duration_sec: int | None = None
+    render_duration_sec: FiniteFloat | None = None
     error_code: str | None = None
+
+
+class GenerationCallbackPayload(RenderCallbackPayload):
     scenes: list[SceneResultPayload] | None = None
 
 
-def _completed_render(job: Job, key: str | None, limit: int) -> tuple[str, int] | None:
-    output_key = f"videos/{job.video_id}/{job.id}/fitted-{limit}s.mp4"
-    try:
-        rows = job.scene_results or {}
-        if limit == BODY_SECONDS and rows and all(row.get("timedRenderVersion") == 1 for row in rows.values()):
-            if key != f"videos/{job.id}/final.mp4":
-                return None
-            if not storage.exists(key):
-                raise HTTPException(503, "완성 영상 업로드를 기다리는 중입니다.")
-            return verify_timed_body(key, sum(row["durationSec"] for row in rows.values()), limit)
-        if limit == BODY_SECONDS and rows and all(row.get("narrationCues") for row in rows.values()):
-            ordered = [rows[index] for index in sorted(rows, key=int)]
-            return render_narrated_body(ordered, f"videos/{job.video_id}/{job.id}/narrated.mp4")
-        if not key or not storage.exists(key):
-            return None
-        return fit_render(key, output_key, limit)
-    except HTTPException:
-        raise
-    except Exception:
-        logger.exception("작업 %s MP4 재생 시간 검증 실패", job.id)
+def _completed_render(job: Job, payload: RenderCallbackPayload, limit: int, corrected: bool = False) -> tuple[str, int] | None:
+    key, seconds = payload.video_key, payload.render_duration_sec
+    filename = "fitted.mp4" if corrected else "final.mp4"
+    if key != f"videos/{job.id}/{filename}" or seconds is None or not 0 < seconds <= limit:
         return None
+    if not storage.exists(key):
+        raise HTTPException(503, "완성 영상 업로드를 기다리는 중입니다.")
+    rows = job.scene_results or {}
+    if limit == BODY_SECONDS and rows and all(row.get("narrationCues") for row in rows.values()):
+        expected = sum(row["durationSec"] for row in rows.values())
+        if (not all(row.get("timedRenderVersion") == 1 for row in rows.values())
+                or not 0 < expected <= limit or abs(seconds - expected) > 1 / 25):
+            return None
+        return key, expected
+    return key, math.ceil(seconds)
+
+
+def _request_fit(job: Job, payload: RenderCallbackPayload, limit: int, corrected: bool) -> bool:
+    """Only older, over-length renders need a second cloud pass."""
+    if job.step == "FIT_VIDEO" and not corrected:
+        return True  # A duplicate notification for the original render.
+    if corrected or payload.status != "COMPLETED" or payload.video_key != f"videos/{job.id}/final.mp4":
+        return False
+    seconds = payload.render_duration_sec
+    if seconds is None or not (limit < seconds <= 4 * (limit - 0.12)):
+        return False
+    if limit == BODY_SECONDS and any(r.get("timedRenderVersion") for r in (job.scene_results or {}).values()):
+        return False
+    source = urlsplit(payload.video_url or "")
+    if source.scheme != "https" or not (
+        (source.hostname or "").endswith(".json2video.com")
+        or source.hostname == "json2video-cdn1.s3.amazonaws.com"
+    ):
+        return False
+    route = "generation" if limit == BODY_SECONDS else "intro"
+    scene = {"elements": [{"type": "video", "src": payload.video_url, "speed": seconds / (limit - 0.12),
+                            "duration": -1, "resize": "contain"}]}
+    try:
+        response = httpx.post(settings.make_generation_webhook_url, json={
+            "type": "introMerge", "generationId": job.id, "videoId": str(job.video_id),
+            "fitScenes": json.dumps(scene),
+            "finalCallbackUrl": f"{settings.public_base_url}/internal/{route}/callback?corrected=true",
+            "internalToken": settings.internal_api_token,
+        }, headers={"X-Internal-Token": settings.internal_api_token}, timeout=10)
+        response.raise_for_status()
+    except httpx.HTTPError:
+        raise HTTPException(503, "영상 길이 보정 요청을 다시 시도해 주세요.") from None
+    job.step = "FIT_VIDEO"
+    return True
 
 
 @router.post("/generation/callback")
-def generation_callback(payload: GenerationCallbackPayload, db: DbSession):
+def generation_callback(payload: GenerationCallbackPayload, db: DbSession, corrected: bool = False):
     job = db.get(Job, payload.generation_id, with_for_update=True)
-    if job is None:
+    if job is None or job.type != JobType.GENERATION:
         raise HTTPException(404, "job not found")
     if job.status == JobStatus.COMPLETED:
         return {"ok": True}
+    if corrected and job.step != "FIT_VIDEO":
+        return {"ok": True}
+    if _request_fit(job, payload, BODY_SECONDS, corrected):
+        db.commit()
+        return {"ok": True}
     video = db.get(Video, job.video_id)
     completed = payload.status == "COMPLETED"
-    render = _completed_render(job, payload.video_key, BODY_SECONDS) if completed else None
+    render = _completed_render(job, payload, BODY_SECONDS, corrected) if completed else None
     if render:
         job.status = JobStatus.COMPLETED
         job.error_code = None
@@ -225,25 +262,23 @@ def generation_callback(payload: GenerationCallbackPayload, db: DbSession):
 
 
 
-class IntroCallbackPayload(CamelModel):
-    generation_id: int
-    status: str
-    video_key: str | None = None
-    duration_sec: int | None = None
-    error_code: str | None = None
-
 @router.post("/intro/callback")
-def intro_callback(payload: IntroCallbackPayload, db: DbSession):
+def intro_callback(payload: RenderCallbackPayload, db: DbSession, corrected: bool = False):
     job = db.get(Job, payload.generation_id, with_for_update=True)
-    if job is None:
+    if job is None or job.type != JobType.INTRO:
         raise HTTPException(404, "job not found")
     if job.status == JobStatus.COMPLETED:
+        return {"ok": True}
+    if corrected and job.step != "FIT_VIDEO":
+        return {"ok": True}
+    if _request_fit(job, payload, MAX_VIDEO_SECONDS, corrected):
+        db.commit()
         return {"ok": True}
     video = db.get(Video, job.video_id)
     if video is None:
         raise HTTPException(404, "video not found")
     completed = payload.status == "COMPLETED"
-    render = _completed_render(job, payload.video_key, MAX_VIDEO_SECONDS) if completed else None
+    render = _completed_render(job, payload, MAX_VIDEO_SECONDS, corrected) if completed else None
     job.finished_at = datetime.now(UTC)
     if render:
         job.status = JobStatus.COMPLETED
