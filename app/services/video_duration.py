@@ -23,6 +23,16 @@ def media_seconds(path: Path) -> float:
     return seconds
 
 
+def verify_timed_body(key: str, expected: int, limit: int) -> tuple[str, int]:
+    with TemporaryDirectory(prefix="korail-verify-") as directory:
+        path = Path(directory) / "body.mp4"
+        storage.download_file(key, path)
+        actual = media_seconds(path)
+    if not 0 < expected <= limit or actual > limit or abs(actual - expected) > 1 / 25:
+        raise ValueError("완성 본편의 길이가 승인된 장면 합계와 다릅니다.")
+    return key, expected
+
+
 def fit_render(key: str, output_key: str, limit: int) -> tuple[str, int]:
     with TemporaryDirectory(prefix="korail-duration-") as directory:
         source = Path(directory) / "source.mp4"

@@ -1,3 +1,4 @@
+import json
 import logging
 import re
 from datetime import UTC, datetime
@@ -12,7 +13,8 @@ from app.models.job import Job, JobStatus
 from app.models.video import Video
 
 from app.services import library as library_service
-from app.services.video_duration import fit_render
+from app.services.json2video import timed_scenes
+from app.services.video_duration import fit_render, verify_timed_body
 from app.services.narrated_render import render_narrated_body
 from app.services.section_overlay import labeled_scene_key
 
@@ -51,7 +53,7 @@ class SceneProgressPayload(CamelModel):
 
 @router.post("/generation/progress")
 def report_scene_progress(payload: SceneProgressPayload, db: DbSession):
-    job = db.get(Job, payload.generation_id)
+    job = db.get(Job, payload.generation_id, with_for_update=True)
     if job is None:
         raise HTTPException(404, "job not found")
     results = dict(job.scene_results or {})
@@ -75,10 +77,11 @@ class StepUpdatePayload(CamelModel):
     generation_id: int
     step: str
     progress: int | None = None
+    timed_render_version: int | None = None
 
 @router.post("/generation/upload-url")
 def issue_scene_upload_url(payload: UploadUrlRequest, db: DbSession):
-    job = db.get(Job, payload.generation_id)
+    job = db.get(Job, payload.generation_id, with_for_update=True)
     if job is None:
         raise HTTPException(404, "job not found")
 
@@ -103,9 +106,18 @@ def issue_scene_upload_url(payload: UploadUrlRequest, db: DbSession):
 
 @router.post("/generation/step")
 def report_generation_step(payload: StepUpdatePayload, db: DbSession):
-    job = db.get(Job, payload.generation_id)
+    job = db.get(Job, payload.generation_id, with_for_update=True)
     if job is None:
         raise HTTPException(404, "job not found")
+    response = {"ok": True}
+    rows = job.scene_results or {}
+    if (payload.step == "MERGE_VIDEO" and payload.timed_render_version == 1
+            and rows and all(row.get("narrationCues") for row in rows.values())):
+        ordered = [rows[index] for index in sorted(rows, key=int)]
+        scenes = timed_scenes(ordered)
+        # The Make aggregator supplies a comma-separated list inside the movie's scenes array.
+        response["timedScenes"] = ",".join(json.dumps(scene, ensure_ascii=False) for scene in scenes)
+        job.scene_results = {index: {**row, "timedRenderVersion": 1} for index, row in rows.items()}
     job.step = payload.step
     if payload.progress is not None:
         # Make가 직접 보낸 값이 우선
@@ -113,7 +125,7 @@ def report_generation_step(payload: StepUpdatePayload, db: DbSession):
     elif payload.step in STEP_DEFAULT_PROGRESS:
         _raise_progress(job, STEP_DEFAULT_PROGRESS[payload.step])
     db.commit()
-    return {"ok": True}
+    return response
 
 class DownloadUrlRequest(CamelModel):
     key: str
@@ -157,12 +169,20 @@ def _completed_render(job: Job, key: str | None, limit: int) -> tuple[str, int] 
     output_key = f"videos/{job.video_id}/{job.id}/fitted-{limit}s.mp4"
     try:
         rows = job.scene_results or {}
+        if limit == BODY_SECONDS and rows and all(row.get("timedRenderVersion") == 1 for row in rows.values()):
+            if key != f"videos/{job.id}/final.mp4":
+                return None
+            if not storage.exists(key):
+                raise HTTPException(503, "완성 영상 업로드를 기다리는 중입니다.")
+            return verify_timed_body(key, sum(row["durationSec"] for row in rows.values()), limit)
         if limit == BODY_SECONDS and rows and all(row.get("narrationCues") for row in rows.values()):
             ordered = [rows[index] for index in sorted(rows, key=int)]
             return render_narrated_body(ordered, f"videos/{job.video_id}/{job.id}/narrated.mp4")
         if not key or not storage.exists(key):
             return None
         return fit_render(key, output_key, limit)
+    except HTTPException:
+        raise
     except Exception:
         logger.exception("작업 %s MP4 재생 시간 검증 실패", job.id)
         return None

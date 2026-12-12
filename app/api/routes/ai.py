@@ -542,18 +542,23 @@ def trigger_generation(
             and cached.get("status") == "COMPLETED"
             and cached.get("storyboardId") == sb.id
         )
+        source_key = None
+        if reuse and sb.narration_cues:
+            source_key = cached.get("sceneSourceKey") or cached.get("sceneVideoUrl")
+            reuse = bool(source_key and source_key.startswith(f"scenes/{video_id}/"))
         if reuse:
             scenes_payload.append({
                 "index": index,
                 "needsGeneration": False,
                 "imageUrl": None,
                 "imagePrompt": None,
-                "existingSceneVideoUrl": cached.get("sceneVideoUrl"),
+                "existingSceneVideoUrl": source_key or cached.get("sceneVideoUrl"),
                 "description": sb.description,
                 "videoPrompt": None, "characterSheetUrls": [],
                 "durationSec": sb.duration_sec,
             })
-            new_scene_results[str(index)] = cached
+            # Each generation negotiates its own render mode with Make.
+            new_scene_results[str(index)] = {k: v for k, v in cached.items() if k != "timedRenderVersion"}
         else:
             scenes_payload.append({
                 "index": index,
@@ -575,7 +580,8 @@ def trigger_generation(
             }
         if sb.narration_cues:
             scenes_payload[-1]["narrationCues"] = sb.narration_cues
-            source_key = cached["sceneSourceKey"] if reuse and cached.get("sceneSourceKey") else f"scenes/{video_id}/{job.id}/{index}.mp4"
+            if not reuse:
+                source_key = f"scenes/{video_id}/{job.id}/{index}.mp4"
             new_scene_results[str(index)] = {
                 **new_scene_results[str(index)], "narrationCues": sb.narration_cues,
                 "durationSec": sb.duration_sec, "sceneSourceKey": source_key,
