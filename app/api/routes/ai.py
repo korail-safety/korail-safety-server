@@ -22,6 +22,7 @@ from app.ai.schemas import (
     ExtractedItemResponse,
     ExtractedSource,
     GenerationResultResponse,
+    GenerationStartRequest,
     GenerationStatusResponse,
     ReportPageResponse,
     UpdateItemRequest,
@@ -244,7 +245,10 @@ def get_storyboard(video_id: UUID, user: CurrentUser, db: Session = Depends(get_
         )
         if setup_job is None:
             raise AppError(404, "JOB_NOT_FOUND", "스토리보드 생성이 시작되지 않았습니다.")
-        return StoryboardResponse(status=setup_job.status, scenes=[], error_code=setup_job.error_code)
+        return StoryboardResponse(
+            suggested_title=video.suggested_title or video.title,
+            status=setup_job.status, scenes=[], error_code=setup_job.error_code,
+        )
 
     latest_job = (
         select(Job.scene_index, func.max(Job.started_at).label("max_started"))
@@ -300,7 +304,10 @@ def get_storyboard(video_id: UUID, user: CurrentUser, db: Session = Depends(get_
             )
         )
 
-    return StoryboardResponse(status=overall_status, scenes=scenes, error_code=overall_error)
+    return StoryboardResponse(
+        suggested_title=video.suggested_title or video.title,
+        status=overall_status, scenes=scenes, error_code=overall_error,
+    )
 
 @router.post("/{video_id}/storyboard", status_code=202)
 def start_storyboard(
@@ -496,6 +503,7 @@ def _send_generation_webhook(job_id: int, video_id: UUID, scenes: list[dict]) ->
 @router.post("/{video_id}/generation")
 def trigger_generation(
     video_id: UUID,
+    body: GenerationStartRequest,
     background_tasks: BackgroundTasks,
     user: CurrentUser,
     db: Session = Depends(get_db),
@@ -507,10 +515,10 @@ def trigger_generation(
         raise AppError(403, "FORBIDDEN", "본인 영상만 접근할 수 있습니다.")
 
     in_progress = db.scalar(
-    select(Job).where(
-        Job.video_id == video_id,
-        Job.type == JobType.GENERATION,
-        Job.status == JobStatus.IN_PROGRESS,
+        select(Job).where(
+            Job.video_id == video_id,
+            Job.type.in_((JobType.GENERATION, JobType.INTRO)),
+            Job.status == JobStatus.IN_PROGRESS,
         )
     )
     if in_progress is not None:
@@ -530,11 +538,15 @@ def trigger_generation(
     )
     previous_results = (previous_job.scene_results or {}) if previous_job else {}
 
-    job = Job(video_id=video_id, type=JobType.GENERATION, status=JobStatus.IN_PROGRESS)
+    job = Job(video_id=video_id, type=JobType.GENERATION, status=JobStatus.IN_PROGRESS,
+              intro_title=body.intro_title)
+    video.title = body.intro_title
+    video.video_key = None
+    video.body_video_key = None
+    video.duration_sec = None
     db.add(job)
     video.stage = VideoStage.GENERATION
-    db.commit()
-    db.refresh(job)
+    db.flush()
 
     scenes_payload = []
     new_scene_results = {}
@@ -618,11 +630,9 @@ def get_generation_status(video_id: UUID, user: CurrentUser, db: Session = Depen
     if job is None:
         raise AppError(404, "JOB_NOT_FOUND", "생성 작업이 없습니다.")
     return GenerationStatusResponse(
-    status=job.status,
-    step=job.step,
-    progress=job.progress,
-    error_code=job.error_code,
-)
+        status=job.status, step=job.step, progress=job.progress,
+        error_code=job.error_code, intro_title=job.intro_title,
+    )
 
 #video.video_key가 아직 없으면(= 아직 완성 안 됨) 409 VIDEO_NOT_READY, 있으면 그 키로 presigned GET URL 만들어서 videoUrl로 내려줌.
 @router.get("/{video_id}/result", response_model=GenerationResultResponse)
@@ -638,5 +648,6 @@ def get_generation_result(video_id: UUID, user: CurrentUser, db: Session = Depen
     return GenerationResultResponse(
         video_url=storage.presigned_url(video.video_key),
         duration_sec=video.duration_sec,
-        suggested_file_name=video.suggested_title,
+        suggested_file_name=video.title or video.suggested_title,
+        requires_intro_generation=video.stage == VideoStage.GENERATION and bool(video.body_video_key),
     )

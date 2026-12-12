@@ -11,13 +11,13 @@ from app.ai.schemas import CamelModel
 from app.api.deps import DbSession, verify_internal_token
 from app.core import storage
 from app.core.config import settings
-from app.core.video_timing import BODY_SECONDS, MAX_VIDEO_SECONDS
+from app.core.video_timing import BODY_SECONDS, INTRO_SECONDS, MAX_VIDEO_SECONDS
 from app.models.job import Job, JobStatus
 from app.models.enums import JobType
 from app.models.video import Video
 
 from app.services import library as library_service
-from app.services.json2video import timed_scenes
+from app.services.json2video import intro_scene, timed_scenes
 
 
 router = APIRouter(prefix="/internal", tags=["internal"], dependencies=[Depends(verify_internal_token)])
@@ -77,6 +77,7 @@ class StepUpdatePayload(CamelModel):
     generation_id: int
     step: str
     progress: int | None = None
+    intro_render_version: int | None = None
     timed_render_version: int | None = None
     source_durations: dict[str, FiniteFloat] = Field(default_factory=dict)
 
@@ -114,6 +115,14 @@ def report_generation_step(payload: StepUpdatePayload, db: DbSession):
         return {"ok": False}
     response = {"ok": True}
     rows = job.scene_results or {}
+    if payload.step == "MERGE_VIDEO" and job.intro_title:
+        if payload.intro_render_version != 1:
+            job.status = JobStatus.FAILED
+            job.error_code = "E-305"
+            job.finished_at = datetime.now(UTC)
+            db.commit()
+            return {"ok": False, "errorCode": job.error_code}
+        response["introScenePrefix"] = json.dumps(intro_scene(job.intro_title), ensure_ascii=False) + ","
     if (payload.step == "MERGE_VIDEO" and payload.timed_render_version == 1
             and rows and all(row.get("narrationCues") for row in rows.values())):
         ordered = [rows[index] for index in sorted(rows, key=int)]
@@ -177,8 +186,11 @@ def _completed_render(job: Job, payload: RenderCallbackPayload, limit: int, corr
     if not storage.exists(key):
         raise HTTPException(503, "완성 영상 업로드를 기다리는 중입니다.")
     rows = job.scene_results or {}
-    if limit == BODY_SECONDS and rows and all(row.get("narrationCues") for row in rows.values()):
-        expected = sum(row["durationSec"] for row in rows.values())
+    intro_seconds = INTRO_SECONDS if job.intro_title else 0
+    if intro_seconds and seconds <= intro_seconds:
+        return None
+    if (intro_seconds or limit == BODY_SECONDS) and rows and all(row.get("narrationCues") for row in rows.values()):
+        expected = intro_seconds + sum(row["durationSec"] for row in rows.values())
         if (not all(row.get("timedRenderVersion") == 1 for row in rows.values())
                 or not 0 < expected <= limit or abs(seconds - expected) > 1 / 25):
             return None
@@ -225,22 +237,23 @@ def generation_callback(payload: GenerationCallbackPayload, db: DbSession, corre
     job = db.get(Job, payload.generation_id, with_for_update=True)
     if job is None or job.type != JobType.GENERATION:
         raise HTTPException(404, "job not found")
-    if job.status == JobStatus.COMPLETED:
+    if job.status in (JobStatus.COMPLETED, JobStatus.FAILED):
         return {"ok": True}
     if corrected and job.step != "FIT_VIDEO":
         return {"ok": True}
-    if _request_fit(job, payload, BODY_SECONDS, corrected):
+    limit = MAX_VIDEO_SECONDS if job.intro_title else BODY_SECONDS
+    if not job.intro_title and _request_fit(job, payload, limit, corrected):
         db.commit()
         return {"ok": True}
     video = db.get(Video, job.video_id)
     completed = payload.status == "COMPLETED"
-    render = _completed_render(job, payload, BODY_SECONDS, corrected) if completed else None
+    render = _completed_render(job, payload, limit, corrected) if completed else None
     if render:
         job.status = JobStatus.COMPLETED
         job.error_code = None
         job.progress = 100
         video.video_key, video.duration_sec = render
-        video.body_video_key = video.video_key
+        video.body_video_key = None if job.intro_title else video.video_key
 
         if payload.scenes:
             results = dict(job.scene_results or {})
@@ -255,7 +268,10 @@ def generation_callback(payload: GenerationCallbackPayload, db: DbSession, corre
             job.scene_results = results
     else:
         job.status = JobStatus.FAILED
-        job.error_code = "E-305" if completed else payload.error_code
+        if completed and job.intro_title and (payload.render_duration_sec or 0) > MAX_VIDEO_SECONDS:
+            job.error_code = "E-306"
+        else:
+            job.error_code = "E-305" if completed else payload.error_code
     job.finished_at = datetime.now(UTC)
     db.commit()
     return {"ok": True}
@@ -267,7 +283,7 @@ def intro_callback(payload: RenderCallbackPayload, db: DbSession, corrected: boo
     job = db.get(Job, payload.generation_id, with_for_update=True)
     if job is None or job.type != JobType.INTRO:
         raise HTTPException(404, "job not found")
-    if job.status == JobStatus.COMPLETED:
+    if job.status in (JobStatus.COMPLETED, JobStatus.FAILED):
         return {"ok": True}
     if corrected and job.step != "FIT_VIDEO":
         return {"ok": True}

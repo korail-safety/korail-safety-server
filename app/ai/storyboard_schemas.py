@@ -22,6 +22,7 @@ class StoryboardScene(CamelModel):
     motion_instruction: str | None = None
 
 class StoryboardResponse(CamelModel):
+    suggested_title: str | None = None
     status: str
     scenes: list[StoryboardScene]
     error_code: str | None = None

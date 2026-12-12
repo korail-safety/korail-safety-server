@@ -43,7 +43,7 @@ class SingleRenderTest(unittest.TestCase):
                                           (1, row(2, "사고 원인"), True)]:
             with self.subTest(version=version, expected=expected):
                 rows = {"2": second, "1": row(1, "사건개요")}
-                job = SimpleNamespace(scene_results=rows, progress=80, status=internal.JobStatus.IN_PROGRESS)
+                job = SimpleNamespace(intro_title=None, scene_results=rows, progress=80, status=internal.JobStatus.IN_PROGRESS)
                 db = Mock()
                 db.get.return_value = job
                 payload = internal.StepUpdatePayload(generationId=9, step="MERGE_VIDEO", timedRenderVersion=version)
@@ -58,7 +58,7 @@ class SingleRenderTest(unittest.TestCase):
                     build.assert_not_called()
 
     def test_callback_accepts_only_existing_original_output_without_encoding(self):
-        job = SimpleNamespace(id=7, scene_results={"1": {**row(1, "사건개요"), "timedRenderVersion": 1}})
+        job = SimpleNamespace(intro_title=None, id=7, scene_results={"1": {**row(1, "사건개요"), "timedRenderVersion": 1}})
         payload = internal.GenerationCallbackPayload(generationId=7, status="COMPLETED",
             videoKey="videos/7/final.mp4", durationSec=5, renderDurationSec=5)
         with patch.object(internal.storage, "exists", return_value=True) as exists:
@@ -77,7 +77,7 @@ class SingleRenderTest(unittest.TestCase):
             self.assertEqual(err.exception.status_code, 503)
 
     def test_missing_source_fails_only_the_current_job(self):
-        job = SimpleNamespace(status=internal.JobStatus.IN_PROGRESS, scene_results={"1": row(1, "사고 원인")})
+        job = SimpleNamespace(intro_title=None, status=internal.JobStatus.IN_PROGRESS, scene_results={"1": row(1, "사고 원인")})
         db = Mock()
         db.get.return_value = job
         step = internal.StepUpdatePayload(generationId=7, step="MERGE_VIDEO", timedRenderVersion=1)
@@ -86,7 +86,7 @@ class SingleRenderTest(unittest.TestCase):
         self.assertFalse(internal.report_generation_step(step, db)["ok"])
 
     def test_oversize_legacy_render_is_retimed_once_with_its_sound(self):
-        job = SimpleNamespace(id=7, video_id="fixture", scene_results={}, step=None)
+        job = SimpleNamespace(intro_title=None, id=7, video_id="fixture", scene_results={}, step=None)
         payload = internal.RenderCallbackPayload(generationId=7, status="COMPLETED", videoKey="videos/7/final.mp4",
             videoUrl="https://assets.json2video.com/test.mp4", durationSec=27, renderDurationSec=27.35)
         with patch.object(internal.httpx, "post") as post:
@@ -100,3 +100,47 @@ class SingleRenderTest(unittest.TestCase):
             self.assertEqual(video["src"], payload.video_url)
             self.assertGreater(video["speed"], 1)
             self.assertFalse(video.get("muted", False))
+
+    def test_confirmed_title_is_first_scene_in_both_render_modes(self):
+        for timed in (True, False):
+            rows = {"1": row(1, "사건개요")} if timed else {"1": {}}
+            title = '승강장 "문 닫힘" 확인'
+            job = SimpleNamespace(intro_title=title, scene_results=rows, progress=0,
+                                  status=internal.JobStatus.IN_PROGRESS)
+            db = Mock()
+            db.get.return_value = job
+            step = internal.StepUpdatePayload(generationId=7, step="MERGE_VIDEO",
+                timedRenderVersion=1, introRenderVersion=1, sourceDurations={"scenes/test/1.mp4": 5})
+            with patch.object(internal.storage, "presigned_url", side_effect=lambda key: key):
+                response = internal.report_generation_step(step, db)
+            body = response.get("timedScenes", '{"elements":[]}')
+            scenes = json.loads("[" + response["introScenePrefix"] + body + "]")
+            self.assertEqual(len(scenes), 2)
+            self.assertEqual(scenes[0]["duration"], 3)
+            self.assertEqual(scenes[0]["elements"][1]["text"], title)
+            self.assertEqual("timedScenes" in response, timed)
+
+    def test_titled_generation_rejects_body_only_and_never_requests_length_correction(self):
+        job = SimpleNamespace(id=7, video_id="fixture", type=internal.JobType.GENERATION,
+                              progress=90, step="MERGE_VIDEO", status=internal.JobStatus.IN_PROGRESS,
+                              intro_title="승강장 점검", scene_results={
+                                  "1": {**row(1, "사건개요", duration=27), "timedRenderVersion": 1}})
+        payload = internal.GenerationCallbackPayload(generationId=7, status="COMPLETED",
+            videoKey="videos/7/final.mp4", renderDurationSec=30)
+        with patch.object(internal.storage, "exists", return_value=True):
+            self.assertEqual(internal._completed_render(job, payload, 30), (payload.video_key, 30))
+            self.assertIsNone(internal._completed_render(job, payload.model_copy(update={"render_duration_sec": 27}), 30))
+            db = Mock()
+            db.get.side_effect = [job, Mock()]
+            with patch.object(internal.httpx, "post") as webhook:
+                internal.generation_callback(payload.model_copy(update={"render_duration_sec": 31}), db)
+                webhook.assert_not_called()
+            self.assertEqual((job.status, job.error_code), (internal.JobStatus.FAILED, "E-306"))
+
+    def test_title_requires_compatible_make_scenario(self):
+        db = Mock()
+        db.get.return_value = SimpleNamespace(intro_title="승강장 점검", scene_results={},
+                                              status=internal.JobStatus.IN_PROGRESS)
+        step = internal.StepUpdatePayload(generationId=7, step="MERGE_VIDEO")
+        self.assertFalse(internal.report_generation_step(step, db)["ok"])
+        self.assertEqual(db.get.return_value.status, internal.JobStatus.FAILED)

@@ -3,6 +3,8 @@ from datetime import datetime
 from pydantic import BaseModel, ConfigDict, Field
 from pydantic.alias_generators import to_camel
 
+from app.schemas.library import VideoTitle
+
 
 class CamelModel(BaseModel):
     """응답 필드를 camelCase로 내보내기 위한 공통 베이스."""
@@ -20,8 +22,13 @@ class AnalyzeStatusResponse(CamelModel):  # GET/videos/{video_id}/analysis에서
     step: str | None = None
     error_code: str | None = None
 
+class GenerationStartRequest(CamelModel):
+    intro_title: VideoTitle
+
+
 class GenerationStatusResponse(CamelModel):  # GET /videos/{video_id}/generation에서 응답받을 때
     status: str
+    intro_title: str | None = None
     # Make가 보고한 진행 단계(GENERATE_SCENES / ADD_NARRATION / MERGE_VIDEO)와 진행률(0~100).
     # 아직 보고 전이면 null. 여기 필드가 없으면 값을 넘겨도 응답에서 조용히 빠진다
     step: str | None = None
@@ -32,6 +39,7 @@ class GenerationStatusResponse(CamelModel):  # GET /videos/{video_id}/generation
 class GenerationResultResponse(CamelModel):  # GET /videos/{video_id}/result에서 응답받을 때
     video_url: str
     duration_sec: int | None = None
+    requires_intro_generation: bool = False
     suggested_file_name: str | None = None
 
 class SourceRect(CamelModel):

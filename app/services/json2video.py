@@ -1,10 +1,26 @@
 """Build the JSON2Video scenes from the approved shots and recordings."""
 import math
+import textwrap
 from html import escape
 
 from app.core import storage
 from app.core.video_sections import section_headings
-from app.core.video_timing import BODY_SECONDS
+from app.core.video_timing import BODY_SECONDS, INTRO_SECONDS
+
+
+def intro_scene(title: str) -> dict:
+    # Keep the existing title card legible for both short and long Korean titles.
+    width = max(13, math.ceil(math.sqrt(len(title) * 4)))
+    lines = textwrap.wrap(" ".join(title.split()), width=width)
+    size = min(66, 800 // max(map(len, lines)))
+    return {"duration": INTRO_SECONDS, "elements": [
+        {"type": "image", "src": storage.presigned_url("assets/intro/template_vertical.png"),
+         "duration": INTRO_SECONDS, "resize": "cover"},
+        {"type": "text", "text": "\n".join(lines), "duration": INTRO_SECONDS,
+         "position": "custom", "x": 0, "y": 0, "settings": {
+             "font-family": "Noto Sans KR", "font-size": f"{size}px", "color": "#FFFFFF",
+             "font-weight": "700", "text-align": "left"}},
+    ]}
 
 
 def _text(text: str, start: float, duration: float, *, heading: bool) -> dict:
