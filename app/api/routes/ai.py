@@ -1,17 +1,14 @@
-import json
-import logging
 import re
 from datetime import UTC, datetime
 from uuid import UUID
 
-import httpx  # ← 새로 추가 (fastapi/sqlalchemy 밑, import 줄 중 하나)
 from fastapi import APIRouter, BackgroundTasks, Depends, Response
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
 from app.ai.analysis_service import run_analysis
 from app.ai.openai_client import get_openai_client
-from app.services.json2video import legacy_heading_elements
+from app.services import scene_preview as preview
 from app.services.narration import MAX_LINE_SECONDS, complete_line, record_line, time_shot
 
 #분석용
@@ -22,7 +19,6 @@ from app.ai.schemas import (
     ExtractedItemResponse,
     ExtractedSource,
     GenerationResultResponse,
-    GenerationStartRequest,
     GenerationStatusResponse,
     ReportPageResponse,
     UpdateItemRequest,
@@ -33,8 +29,7 @@ from app.ai.storyboard_schemas import StoryboardResponse, StoryboardRevisionRequ
 from app.ai.storyboard_service import generate_storyboard, regenerate_scene_image
 from app.api.deps import CurrentUser
 from app.core import storage
-from app.core.config import settings  # ← 새로 추가 (app.core로 시작하는 줄들 근처)
-from app.core.database import SessionLocal, get_db
+from app.core.database import get_db
 from app.core.errors import AppError
 from app.core.video_timing import BODY_SECONDS, MAX_VIDEO_SECONDS, narration_seconds
 from app.core.video_sections import section_headings
@@ -45,7 +40,6 @@ from app.models.report import Report, ReportPage
 from app.models.storyboard import Storyboard  #DB 모델
 from app.models.video import Video
 
-logger = logging.getLogger(__name__)
 
 def _to_response(item: ExtractedItem) -> ExtractedItemResponse:
     """ExtractedItem.source_rects(JSON)를 sources 목록 + 구버전 호환 필드로 변환."""
@@ -457,53 +451,9 @@ def create_storyboard_revision(
     )
     return {"generationId": job.id, "description": storyboard.description, "durationSec": storyboard.duration_sec}
 
-def _send_generation_webhook(job_id: int, video_id: UUID, scenes: list[dict]) -> None:
-    try:
-        voices = {}
-        for scene in scenes:
-            cues = scene.get("narrationCues", [])
-            if cues:
-                elements = [{"type": "audio", "src": storage.presigned_url(cue["audio_key"]),
-                             "start": cue["start"]} for cue in cues]
-            elif scene.get("sectionHeading"):
-                elements = legacy_heading_elements(scene["description"], scene["sectionHeading"])
-            else:
-                continue
-            voices[str(scene["index"])] = "".join("," + json.dumps(element) for element in elements)
-        response = httpx.post(
-            settings.make_generation_webhook_url,
-            json={
-                "generationId": job_id,
-                "videoId": str(video_id),
-                "scenes": [{k: v for k, v in scene.items() if k != "narrationCues"} for scene in scenes],
-                "voiceElementsByIndex": voices,
-                "progressCallbackUrl": f"{settings.public_base_url}/internal/generation/progress",
-                "finalCallbackUrl": f"{settings.public_base_url}/internal/generation/callback",
-                "internalToken": settings.internal_api_token,
-                "internalBaseUrl": f"{settings.public_base_url}/internal/generation",
-            },
-            #Make에서 특정헤더만 통과되도록 인증 필터 걸어놓음.
-            headers={"X-Internal-Token": settings.internal_api_token},
-            timeout=10,
-        )
-        response.raise_for_status()
-    except httpx.HTTPError:
-        logger.exception("생성 웹훅 전송 실패 (job %s)", job_id)
-        db = SessionLocal()
-        try:
-            job = db.get(Job, job_id)
-            if job is not None:
-                job.status = JobStatus.FAILED
-                job.error_code = "E-301"
-                job.finished_at = datetime.now(UTC)
-                db.commit()
-        finally:
-            db.close()
-
 @router.post("/{video_id}/generation")
 def trigger_generation(
     video_id: UUID,
-    body: GenerationStartRequest,
     background_tasks: BackgroundTasks,
     user: CurrentUser,
     db: Session = Depends(get_db),
@@ -539,8 +489,7 @@ def trigger_generation(
     previous_results = (previous_job.scene_results or {}) if previous_job else {}
 
     job = Job(video_id=video_id, type=JobType.GENERATION, status=JobStatus.IN_PROGRESS,
-              intro_title=body.intro_title)
-    video.title = body.intro_title
+              step=preview.PREPARING)
     video.video_key = None
     video.body_video_key = None
     video.duration_sec = None
@@ -560,16 +509,16 @@ def trigger_generation(
             and cached.get("storyboardId") == sb.id
         )
         source_key = None
-        if reuse and sb.narration_cues:
-            source_key = cached.get("sceneSourceKey") or cached.get("sceneVideoUrl")
-            reuse = bool(source_key and source_key.startswith(f"scenes/{video_id}/"))
+        if reuse:
+            source_key = preview.source_key(video_id, cached)
+            reuse = source_key is not None
         if reuse:
             scenes_payload.append({
                 "index": index,
                 "needsGeneration": False,
                 "imageUrl": None,
                 "imagePrompt": None,
-                "existingSceneVideoUrl": source_key or cached.get("sceneVideoUrl"),
+                "existingSceneVideoUrl": source_key,
                 "description": sb.description,
                 "videoPrompt": None, "characterSheetUrls": [],
                 "durationSec": sb.duration_sec,
@@ -595,13 +544,14 @@ def trigger_generation(
             "errorCode": None,
             "storyboardId": sb.id,
             }
+        new_scene_results[str(index)].update(
+            sceneSourceKey=source_key or f"scenes/{video_id}/{job.id}/{index}.mp4",
+            description=sb.description or "", durationSec=sb.duration_sec,
+        )
         if sb.narration_cues:
             scenes_payload[-1]["narrationCues"] = sb.narration_cues
-            if not reuse:
-                source_key = f"scenes/{video_id}/{job.id}/{index}.mp4"
             new_scene_results[str(index)] = {
                 **new_scene_results[str(index)], "narrationCues": sb.narration_cues,
-                "durationSec": sb.duration_sec, "sceneSourceKey": source_key,
             }
         if heading:
             scenes_payload[-1]["sectionHeading"] = heading
@@ -610,7 +560,7 @@ def trigger_generation(
     job.scene_results = new_scene_results
     db.commit()
 
-    background_tasks.add_task(_send_generation_webhook, job.id, video_id, scenes_payload)
+    background_tasks.add_task(preview.send_generation_webhook, job.id, video_id, scenes_payload)
     return {"generationId": job.id}
 
 #(상태확인용)가장 최근 generation job의 status/error_code만 보여줌
@@ -642,12 +592,27 @@ def get_generation_result(video_id: UUID, user: CurrentUser, db: Session = Depen
         raise AppError(404, "VIDEO_NOT_FOUND", "영상을 찾을 수 없습니다.")
     if video.created_by != user.id:
         raise AppError(403, "FORBIDDEN", "본인 영상만 접근할 수 있습니다.")
-    if video.video_key is None:
-        raise AppError(409, "VIDEO_NOT_READY", "아직 완성된 영상이 없습니다.")
+    if video.stage == VideoStage.COMPLETED and video.video_key:
+        return GenerationResultResponse(video_url=storage.presigned_url(video.video_key),
+            duration_sec=video.duration_sec, suggested_file_name=video.title, save_status="COMPLETED")
 
+    generation = preview.latest_generation(db, video.id)
+    if generation and generation.status == JobStatus.COMPLETED:
+        rows = preview.preview_rows(db, generation)
+        if rows:
+            final = preview.latest_final(db, generation)
+            return GenerationResultResponse(
+                preview_generation_id=generation.id,
+                scenes=[preview.public_scene(int(index), row) for index, row in rows.items()],
+                suggested_file_name=video.title if final else video.suggested_title or video.title,
+                accident_type_name=video.accident_type.name if video.accident_type else None,
+                save_status=final.status if final else None,
+                save_error_code=final.error_code if final else None,
+            )
+    if not video.video_key:
+        raise AppError(409, "VIDEO_NOT_READY", "장면을 준비하고 있습니다.")
     return GenerationResultResponse(
-        video_url=storage.presigned_url(video.video_key),
-        duration_sec=video.duration_sec,
+        video_url=storage.presigned_url(video.video_key), duration_sec=video.duration_sec,
         suggested_file_name=video.title or video.suggested_title,
-        requires_intro_generation=video.stage == VideoStage.GENERATION and bool(video.body_video_key),
+        requires_intro_generation=bool(video.body_video_key),
     )

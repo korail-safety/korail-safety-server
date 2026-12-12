@@ -43,7 +43,7 @@ class SingleRenderTest(unittest.TestCase):
                                           (1, row(2, "사고 원인"), True)]:
             with self.subTest(version=version, expected=expected):
                 rows = {"2": second, "1": row(1, "사건개요")}
-                job = SimpleNamespace(intro_title=None, scene_results=rows, progress=80, status=internal.JobStatus.IN_PROGRESS)
+                job = SimpleNamespace(intro_title=None, type=internal.JobType.GENERATION, step=None, scene_results=rows, progress=80, status=internal.JobStatus.IN_PROGRESS)
                 db = Mock()
                 db.get.return_value = job
                 payload = internal.StepUpdatePayload(generationId=9, step="MERGE_VIDEO", timedRenderVersion=version)
@@ -77,7 +77,7 @@ class SingleRenderTest(unittest.TestCase):
             self.assertEqual(err.exception.status_code, 503)
 
     def test_missing_source_fails_only_the_current_job(self):
-        job = SimpleNamespace(intro_title=None, status=internal.JobStatus.IN_PROGRESS, scene_results={"1": row(1, "사고 원인")})
+        job = SimpleNamespace(intro_title=None, step=None, status=internal.JobStatus.IN_PROGRESS, scene_results={"1": row(1, "사고 원인")})
         db = Mock()
         db.get.return_value = job
         step = internal.StepUpdatePayload(generationId=7, step="MERGE_VIDEO", timedRenderVersion=1)
@@ -105,7 +105,7 @@ class SingleRenderTest(unittest.TestCase):
         for timed in (True, False):
             rows = {"1": row(1, "사건개요")} if timed else {"1": {}}
             title = '승강장 "문 닫힘" 확인'
-            job = SimpleNamespace(intro_title=title, scene_results=rows, progress=0,
+            job = SimpleNamespace(intro_title=title, step=None, type=internal.JobType.INTRO, scene_results=rows, progress=0,
                                   status=internal.JobStatus.IN_PROGRESS)
             db = Mock()
             db.get.return_value = job
@@ -139,7 +139,7 @@ class SingleRenderTest(unittest.TestCase):
 
     def test_title_requires_compatible_make_scenario(self):
         db = Mock()
-        db.get.return_value = SimpleNamespace(intro_title="승강장 점검", scene_results={},
+        db.get.return_value = SimpleNamespace(intro_title="승강장 점검", step=None, scene_results={},
                                               status=internal.JobStatus.IN_PROGRESS)
         step = internal.StepUpdatePayload(generationId=7, step="MERGE_VIDEO")
         self.assertFalse(internal.report_generation_step(step, db)["ok"])

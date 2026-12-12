@@ -17,6 +17,7 @@ from app.models.enums import JobType
 from app.models.video import Video
 
 from app.services import library as library_service
+from app.services import scene_preview as preview
 from app.services.json2video import intro_scene, timed_scenes
 
 
@@ -113,8 +114,25 @@ def report_generation_step(payload: StepUpdatePayload, db: DbSession):
         raise HTTPException(404, "job not found")
     if job.status in (JobStatus.FAILED, JobStatus.COMPLETED):
         return {"ok": False}
-    response = {"ok": True}
     rows = job.scene_results or {}
+    if job.step == preview.PREPARING:
+        if payload.step == "MERGE_VIDEO":
+            keys = [preview.source_key(job.video_id, row) for row in rows.values()]
+            if not keys or not all(key and storage.exists(key) for key in keys):
+                job.status, job.error_code = JobStatus.FAILED, "E-305"
+            else:
+                job.scene_results = {i: {**row, "status": "COMPLETED"} for i, row in rows.items()}
+                job.step, job.status, job.progress = preview.READY, JobStatus.COMPLETED, 100
+            job.finished_at = datetime.now(UTC)
+            db.commit()
+            # Make's filter ahead of JSON2Video must stop here, including on repeated notifications.
+            return {"ok": False}
+        _raise_progress(job, payload.progress or STEP_DEFAULT_PROGRESS.get(payload.step, 0))
+        db.commit()
+        return {"ok": True}
+    if job.step == preview.RENDER_SENT:
+        return {"ok": False}
+    response = {"ok": True}
     if payload.step == "MERGE_VIDEO" and job.intro_title:
         if payload.intro_render_version != 1:
             job.status = JobStatus.FAILED
@@ -137,7 +155,8 @@ def report_generation_step(payload: StepUpdatePayload, db: DbSession):
         # The Make aggregator supplies a comma-separated list inside the movie's scenes array.
         response["timedScenes"] = ",".join(json.dumps(scene, ensure_ascii=False) for scene in scenes)
         job.scene_results = {index: {**row, "timedRenderVersion": 1} for index, row in rows.items()}
-    job.step = payload.step
+    job.step = (preview.RENDER_SENT if payload.step == "MERGE_VIDEO" and job.type == JobType.INTRO
+                and job.intro_title else payload.step)
     if payload.progress is not None:
         # Make가 직접 보낸 값이 우선
         job.progress = min(max(payload.progress, 0), 100)
@@ -235,6 +254,8 @@ def _request_fit(job: Job, payload: RenderCallbackPayload, limit: int, corrected
 @router.post("/generation/callback")
 def generation_callback(payload: GenerationCallbackPayload, db: DbSession, corrected: bool = False):
     job = db.get(Job, payload.generation_id, with_for_update=True)
+    if job is not None and job.type == JobType.INTRO and job.intro_title:
+        return intro_callback(payload, db, corrected)
     if job is None or job.type != JobType.GENERATION:
         raise HTTPException(404, "job not found")
     if job.status in (JobStatus.COMPLETED, JobStatus.FAILED):
@@ -242,12 +263,12 @@ def generation_callback(payload: GenerationCallbackPayload, db: DbSession, corre
     if corrected and job.step != "FIT_VIDEO":
         return {"ok": True}
     limit = MAX_VIDEO_SECONDS if job.intro_title else BODY_SECONDS
-    if not job.intro_title and _request_fit(job, payload, limit, corrected):
+    if job.step != preview.PREPARING and not job.intro_title and _request_fit(job, payload, limit, corrected):
         db.commit()
         return {"ok": True}
     video = db.get(Video, job.video_id)
     completed = payload.status == "COMPLETED"
-    render = _completed_render(job, payload, limit, corrected) if completed else None
+    render = _completed_render(job, payload, limit, corrected) if completed and job.step != preview.PREPARING else None
     if render:
         job.status = JobStatus.COMPLETED
         job.error_code = None
@@ -287,7 +308,7 @@ def intro_callback(payload: RenderCallbackPayload, db: DbSession, corrected: boo
         return {"ok": True}
     if corrected and job.step != "FIT_VIDEO":
         return {"ok": True}
-    if _request_fit(job, payload, MAX_VIDEO_SECONDS, corrected):
+    if not job.intro_title and _request_fit(job, payload, MAX_VIDEO_SECONDS, corrected):
         db.commit()
         return {"ok": True}
     video = db.get(Video, job.video_id)
@@ -306,6 +327,7 @@ def intro_callback(payload: RenderCallbackPayload, db: DbSession, corrected: boo
         )
     else:
         job.status = JobStatus.FAILED
-        job.error_code = "E-305" if completed else payload.error_code
+        job.error_code = ("E-306" if job.intro_title and (payload.render_duration_sec or 0) > MAX_VIDEO_SECONDS
+                          else "E-305") if completed else payload.error_code
         db.commit()
     return {"ok": True}

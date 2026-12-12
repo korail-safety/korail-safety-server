@@ -3,7 +3,6 @@ from datetime import datetime
 from pydantic import BaseModel, ConfigDict, Field
 from pydantic.alias_generators import to_camel
 
-from app.schemas.library import VideoTitle
 
 
 class CamelModel(BaseModel):
@@ -22,8 +21,6 @@ class AnalyzeStatusResponse(CamelModel):  # GET/videos/{video_id}/analysis에서
     step: str | None = None
     error_code: str | None = None
 
-class GenerationStartRequest(CamelModel):
-    intro_title: VideoTitle
 
 
 class GenerationStatusResponse(CamelModel):  # GET /videos/{video_id}/generation에서 응답받을 때
@@ -36,8 +33,25 @@ class GenerationStatusResponse(CamelModel):  # GET /videos/{video_id}/generation
     error_code: str | None = None
 
 
-class GenerationResultResponse(CamelModel):  # GET /videos/{video_id}/result에서 응답받을 때
+class PreviewNarration(CamelModel):
+    text: str
+    audio_url: str
+
+
+class PreviewScene(CamelModel):
+    index: int
     video_url: str
+    description: str
+    narration: list[PreviewNarration]
+
+
+class GenerationResultResponse(CamelModel):  # GET /videos/{video_id}/result에서 응답받을 때
+    video_url: str | None = None
+    preview_generation_id: int | None = None
+    scenes: list[PreviewScene] = Field(default_factory=list)
+    save_status: str | None = None
+    save_error_code: str | None = None
+    accident_type_name: str | None = None
     duration_sec: int | None = None
     requires_intro_generation: bool = False
     suggested_file_name: str | None = None

@@ -88,6 +88,9 @@ def list_drafts(
             VideoStage.GENERATION: JobType.GENERATION,
         }.get(video.stage)
         job = latest.get((video.id, job_type)) if job_type else None
+        final = latest.get((video.id, JobType.INTRO))
+        if video.stage == VideoStage.GENERATION and final and (not job or final.id > job.id):
+            job = final
         result.append(
             (
                 video,

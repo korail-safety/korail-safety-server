@@ -2,7 +2,7 @@ import uuid
 from pathlib import PurePath
 from typing import Annotated
 
-from fastapi import APIRouter, Query, Response, status
+from fastapi import APIRouter, BackgroundTasks, Query, Response, status
 from sqlalchemy import select
 
 from app.ai.schemas import GenerationStatusResponse
@@ -10,7 +10,7 @@ from app.api.deps import CurrentUser, DbSession
 from app.core import storage
 from app.core.errors import AppError
 from app.models import Video
-from app.models.enums import JobType, VideoStage
+from app.models.enums import JobStatus, JobType, VideoStage
 from app.models.job import Job
 from app.schemas.accident_type import AccidentTypeResponse
 from app.schemas.library import (
@@ -18,9 +18,12 @@ from app.schemas.library import (
     LibraryVideoDetail,
     LibraryVideosResponse,
     SortOrder,
+    SaveVideoRequest,
     UpdateVideoInfoRequest,
 )
 from app.services import library as library_service
+from app.services import accident_type as accident_types
+from app.services import scene_preview as preview
 
 router = APIRouter(prefix="/library/videos", tags=["library"])
 # 완성 화면에서 라이브러리로 저장 (/videos/{id}/save)
@@ -99,9 +102,10 @@ def delete_library_video(video_id: uuid.UUID, user: CurrentUser, db: DbSession) 
 @save_router.post("/{video_id}/save")
 def save_video(
     video_id: uuid.UUID,
-    body: UpdateVideoInfoRequest,
+    body: SaveVideoRequest,
     user: CurrentUser,
     db: DbSession,
+    background_tasks: BackgroundTasks,
 ):
     video = db.get(Video, video_id, with_for_update=True)
     if video is None:
@@ -110,8 +114,41 @@ def save_video(
         raise AppError(403, "FORBIDDEN", "본인 영상만 접근할 수 있습니다.")
     if video.stage not in (VideoStage.GENERATION, VideoStage.COMPLETED):
         raise AppError(409, "INVALID_STAGE", "지금 단계에서는 저장할 수 없습니다.")
+    generation = None
+    if video.stage == VideoStage.GENERATION or body.preview_generation_id is not None:
+        generation = preview.latest_generation(db, video_id)
+    if body.preview_generation_id is not None:
+        if generation is None or body.preview_generation_id != generation.id:
+            raise AppError(409, "PREVIEW_CHANGED", "장면이 바뀌었습니다. 다시 확인해 주세요.")
+        if video.stage == VideoStage.COMPLETED:
+            final = preview.latest_final(db, generation)
+            rendered_title = (final.intro_title if final and final.status == JobStatus.COMPLETED
+                              else generation.intro_title)
+            if rendered_title != body.file_name:
+                raise AppError(409, "ALREADY_SAVED", "이 영상은 다른 제목으로 이미 저장되었습니다.")
+            return {"status": "COMPLETED"}
+    if generation and generation.status != JobStatus.COMPLETED:
+        raise AppError(409, "VIDEO_NOT_READY", "장면을 준비하고 있습니다.")
+    if generation:
+        final = preview.latest_final(db, generation)
+        if final and final.status == JobStatus.IN_PROGRESS:
+            if (final.intro_title != body.file_name or not video.accident_type
+                    or video.accident_type.name != body.accident_type_name):
+                raise AppError(409, "SAVE_IN_PROGRESS", "이미 요청한 제목으로 영상을 완성하고 있습니다.")
+            return {"status": "IN_PROGRESS"}
+        rows = preview.preview_rows(db, generation)
+        # A preview created with the previous release may already contain this exact title.
+        if rows and not (video.video_key and generation.intro_title == body.file_name):
+            final = Job(video_id=video_id, type=JobType.INTRO, status=JobStatus.IN_PROGRESS,
+                        intro_title=body.file_name, scene_results=rows)
+            video.title = body.file_name
+            video.accident_type = accident_types.find_or_create(db, user.id, body.accident_type_name)
+            db.add(final)
+            db.commit()
+            background_tasks.add_task(preview.send_generation_webhook, final.id, video_id, preview.reused_scenes(rows))
+            return {"status": "IN_PROGRESS"}
     if video.stage == VideoStage.GENERATION and video.body_video_key:
-        raise AppError(409, "INTRO_TITLE_REQUIRED", "스토리보드에서 제목을 확인하고 영상을 생성해 주세요.")
+        raise AppError(409, "INTRO_TITLE_REQUIRED", "스토리보드에서 장면을 준비한 뒤 제목을 입력해 주세요.")
     library_service.save_video(db, user.id, video_id, body.file_name, body.accident_type_name)
     return {"status": "COMPLETED"}
 
