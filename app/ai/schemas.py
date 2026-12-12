@@ -36,12 +36,17 @@ class GenerationStatusResponse(CamelModel):  # GET /videos/{video_id}/generation
 class PreviewNarration(CamelModel):
     text: str
     audio_url: str
+    start: float
+    seconds: float
+    heading: str | None = None
 
 
 class PreviewScene(CamelModel):
     index: int
     video_url: str
     description: str
+    duration_sec: float | None = None
+    section_heading: str | None = None
     narration: list[PreviewNarration]
 
 

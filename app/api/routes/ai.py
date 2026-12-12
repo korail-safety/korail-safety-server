@@ -603,7 +603,9 @@ def get_generation_result(video_id: UUID, user: CurrentUser, db: Session = Depen
             final = preview.latest_final(db, generation)
             return GenerationResultResponse(
                 preview_generation_id=generation.id,
-                scenes=[preview.public_scene(int(index), row) for index, row in rows.items()],
+                video_url=storage.presigned_url(video.body_video_key or video.video_key)
+                          if video.body_video_key or video.video_key else None,
+                scenes=preview.public_scenes(rows),
                 suggested_file_name=video.title if final else video.suggested_title or video.title,
                 accident_type_name=video.accident_type.name if video.accident_type else None,
                 save_status=final.status if final else None,

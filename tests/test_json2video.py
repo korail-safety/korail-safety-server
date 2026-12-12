@@ -18,6 +18,24 @@ def row(index, section, *, duration=5):
 
 
 class SingleRenderTest(unittest.TestCase):
+    def test_preview_uses_the_same_cue_timing_and_headings_as_the_movie(self):
+        from app.ai.schemas import PreviewScene
+        from app.services.scene_preview import public_scenes
+
+        first = row(1, "사건개요")
+        second = row(2, "사고 원인", duration=8)
+        second["narrationCues"].append({"section": "재발 방지", "text": "확인합니다.",
+                                        "audio_key": "last.wav", "start": 3.25, "seconds": 2.5})
+        rows = {"1": {**first, "description": ""}, "2": {**second, "description": ""}}
+        with patch.object(json2video.storage, "presigned_url", side_effect=lambda key: key):
+            preview = [PreviewScene.model_validate(s) for s in public_scenes(rows)]
+            movie = json2video.timed_scenes([first, second], {"scenes/test/1.mp4": 5, "scenes/test/2.mp4": 8})
+        for scene, rendered in zip(preview, movie, strict=True):
+            self.assertEqual(scene.duration_sec, rendered["duration"])
+            tracks = [(e["start"], e["src"]) for e in rendered["elements"] if e["type"] == "audio"]
+            self.assertEqual([(cue.start, cue.audio_url) for cue in scene.narration], tracks)
+        self.assertEqual(preview[1].narration[-1].heading, "3. 재발 방지 대책")
+
     def test_short_long_sources_and_cue_timing(self):
         first = row(1, "사건개요")
         first["narrationCues"].append({"text": '두 번째 "문장"', "section": "사고 원인",

@@ -11,6 +11,7 @@ from sqlalchemy.orm import Session
 from app.core import storage
 from app.core.config import settings
 from app.core.database import SessionLocal
+from app.core.video_sections import section_headings
 from app.models import Job, Storyboard
 from app.models.enums import JobStatus, JobType
 from app.services.json2video import legacy_heading_elements
@@ -50,15 +51,22 @@ def preview_rows(db: Session, job: Job) -> dict[str, dict]:
             if not storyboard or storyboard.video_id != job.video_id:
                 return {}
             row.update(description=storyboard.description or "", durationSec=storyboard.duration_sec)
+            row.setdefault("narrationCues", storyboard.narration_cues or [])
         rows[index] = row
     return rows
 
 
-def public_scene(index: int, row: dict) -> dict:
-    return {"index": index, "videoUrl": storage.presigned_url(row["sceneSourceKey"]),
-            "description": row["description"], "narration": [
-                {"text": cue["text"], "audioUrl": storage.presigned_url(cue["audio_key"])}
-                for cue in row.get("narrationCues", [])]}
+def public_scenes(rows: dict[str, dict]) -> list[dict]:
+    headings = iter(section_headings([cue.get("section") for row in rows.values()
+                                    for cue in row.get("narrationCues", [])]))
+    return [{
+        "index": int(index), "videoUrl": storage.presigned_url(row["sceneSourceKey"]),
+        "durationSec": row.get("durationSec"), "sectionHeading": row.get("sectionHeading"),
+        "description": row["description"],
+        "narration": [{"text": cue["text"], "audioUrl": storage.presigned_url(cue["audio_key"]),
+                       "start": cue["start"], "seconds": cue["seconds"], "heading": next(headings)}
+                      for cue in row.get("narrationCues", [])],
+    } for index, row in rows.items()]
 
 
 def reused_scenes(rows: dict[str, dict]) -> list[dict]:
