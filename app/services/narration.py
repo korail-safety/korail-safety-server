@@ -14,6 +14,7 @@ INSTRUCTIONS = "한국 철도 직원 교육용입니다. 한국어로 명료하�
 SAMPLE_RATE = 24000
 CUE_GAP = 0.25
 OBSERVATION_SECONDS = 2.5
+MAX_SPEECH_SECONDS = BODY_SECONDS - OBSERVATION_SECONDS
 MAX_LINE_SECONDS = 9
 
 
@@ -55,4 +56,4 @@ def time_shot(lines: list[dict], shot_count: int) -> tuple[list[dict], int]:
 
 
 def fits_speech_budget(lines: list[dict]) -> bool:
-    return sum(line["seconds"] for line in lines) + OBSERVATION_SECONDS <= BODY_SECONDS
+    return sum(line["seconds"] for line in lines) <= MAX_SPEECH_SECONDS

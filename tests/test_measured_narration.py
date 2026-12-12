@@ -1,7 +1,7 @@
 import unittest
 from unittest.mock import patch
 
-from app.ai.storyboard_service import _assign_lines, _validate_script, plan_storyboard
+from app.ai.storyboard_service import _assign_lines, _timing_feedback, _validate_script, plan_storyboard
 from app.core.video_sections import section_headings
 from app.services.narration import fits_speech_budget, time_shot
 
@@ -46,23 +46,51 @@ class MeasuredNarrationTest(unittest.TestCase):
     def test_dense_sentence_replans_even_when_total_fits(self):
         script = {"lines": [{"section": "사건개요", "text": "상태를 확인했습니다."}]}
         plan = {"scenes": [{"last_line": 1}], "characters": []}
-        with patch("app.ai.storyboard_service._plan_json", side_effect=[script, script, script, script, plan]), \
+        with patch("app.ai.storyboard_service._plan_json", side_effect=[script, script, script, plan]) as planner, \
              patch("app.ai.storyboard_service.record_line", side_effect=[
                  line("사건개요", seconds=13), line("사건개요", seconds=5)
              ]) as record:
             plan_storyboard(None, {}, "fixture")
         self.assertEqual(record.call_count, 2)
+        feedback = planner.call_args_list[2].args[3]["수정할 사항"]
+        self.assertIn("1번 문장", feedback)
+        self.assertNotIn("전체 낭독", feedback)
+
+    def test_total_only_overrun_keeps_review_and_does_not_split_short_lines(self):
+        lines = [{"section": "사건개요", "text": f"{i}번을 확인합니다."} for i in range(5)]
+        script = {"lines": lines}
+        revised = {"lines": lines[:3]}
+        plan = {"scenes": [{"last_line": 1}, {"last_line": 3}], "characters": []}
+        report = {"분석": "같은 보고서"}
+        with patch("app.ai.storyboard_service._plan_json", side_effect=[script, script, revised, plan]) as planner, \
+             patch("app.ai.storyboard_service.record_line",
+                   side_effect=lambda client, vid, section, text: line(section, text, seconds=5.8)):
+            shots, _ = plan_storyboard(None, report, "fixture")
+        retry = planner.call_args_list[2]
+        self.assertEqual(retry.args[1], "reviewed_narration")
+        self.assertEqual(retry.args[3]["대본"], lines)
+        self.assertEqual(retry.args[3]["보고서 분석"], report)
+        self.assertIn("전체 낭독 29.00초", retry.args[3]["수정할 사항"])
+        self.assertNotIn("번 문장", retry.args[3]["수정할 사항"])
+        self.assertEqual([cue["text"] for shot in shots for cue in shot["narration_cues"]],
+                         [item["text"] for item in revised["lines"]])
+
+    def test_timing_feedback_accepts_exact_limits(self):
+        self.assertEqual(_timing_feedback([line("사건개요", seconds=s) for s in (9, 9, 6.5)]), "")
 
     def test_long_recording_replans_before_images(self):
         too_long = {"lines": [{"section": "사건개요", "text": "이상 상태를 확인했습니다."}]}
         shortened = {"lines": [{"section": "사건개요", "text": "상태를 확인했습니다."}]}
         plan = {"scenes": [{"last_line": 1}], "characters": []}
-        with patch("app.ai.storyboard_service._plan_json", side_effect=[too_long, too_long, shortened, shortened, plan]) as planner, \
+        with patch("app.ai.storyboard_service._plan_json", side_effect=[too_long, too_long, shortened, plan]) as planner, \
              patch("app.ai.storyboard_service.record_line", side_effect=[
                  line("사건개요", seconds=26), line("사건개요", seconds=5)
              ]):
             shots, _ = plan_storyboard(None, {}, "fixture")
         self.assertEqual([call.args[1] for call in planner.call_args_list],
-                         ["narration_script", "reviewed_narration", "narration_script", "reviewed_narration", "scene_breakdown"])
+                         ["narration_script", "reviewed_narration", "reviewed_narration", "scene_breakdown"])
+        feedback = planner.call_args_list[2].args[3]["수정할 사항"]
+        self.assertIn("전체 낭독", feedback)
+        self.assertIn("1번 문장", feedback)
         self.assertEqual(len(shots), 1)
         self.assertEqual(time_shot(shots[0]["narration_cues"], 1)[1], 8)
