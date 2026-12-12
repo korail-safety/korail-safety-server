@@ -2,8 +2,14 @@
 from pydantic import Field, model_validator
 from typing import Self
 from app.ai.schemas import CamelModel
+from app.core.video_sections import SECTIONS
 
-CHARACTER_ROLES = ["engineer", "station_master", "controller"]
+CHARACTER_LABELS = {"engineer": "train operator", "station_master": "station master", "controller": "rail traffic controller"}
+CHARACTER_ROLES = list(CHARACTER_LABELS)
+VIDEO_PROMPT_DESCRIPTION = (
+    "장면 이미지에서 시작하는 영어 연출 한 문단. 대상과 판단 근거, 핵심 동작 또는 상태, "
+    "끝에 보이는 결과를 명시한다. 이미지 번호 매핑은 서버에서 앞에 붙인다."
+)
 
 class StoryboardScene(CamelModel):
     index: int
@@ -45,6 +51,17 @@ class StoryboardRevisionRequest(CamelModel):
             raise ValueError("이미지, 영상 동작, 대사 중 하나는 입력해야 합니다.")
         return self
 
+NARRATION_SCHEMA = {
+    "type": "object", "additionalProperties": False, "required": ["lines"],
+    "properties": {"lines": {"type": "array", "minItems": 1, "items": {
+        "type": "object", "additionalProperties": False, "required": ["section", "text"],
+        "properties": {
+            "section": {"type": "string", "enum": list(SECTIONS)},
+            "text": {"type": "string", "description": "소리 내어 읽을 완결된 한국어 문장. 종결어미와 문장 부호까지 쓴다."},
+        },
+    }}},
+}
+
 # OpenAI Structured Outputs용 JSON 스키마 — 장면 구성(시나리오) 생성용
 SCENE_BREAKDOWN_SCHEMA = {
     "type": "object",
@@ -75,38 +92,29 @@ SCENE_BREAKDOWN_SCHEMA = {
             "items": {
                 "type": "object",
                 "properties": {
-                    "description": {
-                        "type": "string",
-                        "description": "이 장면의 나레이션/자막용 설명(한국어, 1~2문장)",
+                    "last_line": {
+                        "type": "integer",
+                        "description": "이 화면에 포함할 마지막 대본 줄 번호(1부터 시작). 직전 컷 다음 줄부터 포함.",
                     },
                     "image_prompt": {
                         "type": "string",
-                        "description": "이미지 생성 AI에 넘길 프롬프트(영어, 인물·행동·배경 구체 묘사)",
+                        "description": "9:16 세로형 3D 교육 영상의 첫 스토리보드 한 장. 대상과 판단 근거가 보이는 한 순간을 영어로 묘사.",
                     },
                     #힉스필드에 들어가는 영상 프롬프트
                     "video_prompt": {
                         "type": "string",
-                        "description": (
-                            "영상 생성 AI에 넘길 프롬프트(영어). image_prompt와 달리 정적 구도가 아니라 "
-                            "동작의 시작→진행→끝과 카메라 움직임을 묘사. 레퍼런스 이미지들을 "
-                            "'Image 1'(장면 구도), 'Image 2'/'Image 3'(등장인물 캐릭터시트, 순서는 "
-                            "characters 배열 순서와 동일) 식으로 지칭해서 작성."
-                        ),
+                        "description": VIDEO_PROMPT_DESCRIPTION,
                     },
                     "characters": {
                         "type": "array",
-                        "description": "이 장면에 등장하는 인물의 key 목록(해당하는 것만, 없으면 빈 배열)",
+                        "description": "화면에 등장하며 시트를 사용할 등록 역할의 key만 참조 순서대로 나열. 해당 없으면 빈 배열.",
                         "items": {
                             "type": "string",
                             "enum": CHARACTER_ROLES,
                         },
                     },
-                    "duration_sec": {
-                        "type": "integer",
-                        "description": "이 장면의 description(나레이션)을 한국어로 자연스럽게 소리 내어 읽었을 때 걸리는 시간(초), 보통 3~10초 범위의 정수",
-                    },
                 },
-                "required": ["description", "image_prompt", "characters", "duration_sec", "video_prompt"],
+                "required": ["last_line", "image_prompt", "characters", "video_prompt"],
                 "additionalProperties": False,
             },
         },
@@ -121,11 +129,7 @@ VIDEO_PROMPT_SCHEMA = {
     "properties": {
         "video_prompt": {
             "type": "string",
-            "description": (
-                "영상 생성 AI에 넘길 프롬프트(영어). 정적 구도가 아니라 동작의 시작→진행→끝과 "
-                "카메라 움직임을 묘사. 레퍼런스 이미지들을 'Image 1'(장면 구도), "
-                "'Image 2' 이후(등장인물 캐릭터시트)로 지칭해서 작성."
-            ),
+            "description": VIDEO_PROMPT_DESCRIPTION,
         },
     },
     "required": ["video_prompt"],

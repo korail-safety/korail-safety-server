@@ -5,6 +5,7 @@ DB에는 S3 키(버킷 안의 경로, 예: reports/{videoId}/{파일id}.pdf)만 
 """
 
 from functools import lru_cache
+from pathlib import Path
 from urllib.parse import quote
 
 import boto3
@@ -37,6 +38,18 @@ def read_bytes(key: str) -> bytes:
     """파일 내용을 통째로 읽는다 (예: 분석할 때 보고서 PDF)"""
     response = _client().get_object(Bucket=settings.s3_bucket, Key=key)
     return response["Body"].read()
+
+
+def download_file(key: str, path: Path) -> None:
+    _client().download_file(settings.s3_bucket, key, str(path))
+
+
+def object_etag(key: str) -> str:
+    return _client().head_object(Bucket=settings.s3_bucket, Key=key)["ETag"]
+
+
+def upload_video(key: str, path: Path) -> None:
+    _client().upload_file(str(path), settings.s3_bucket, key, ExtraArgs={"ContentType": "video/mp4"})
 
 def exists(key: str) -> bool:
     """해당 key로 된 파일이 실제로 S3에 있는지 확인한다."""
