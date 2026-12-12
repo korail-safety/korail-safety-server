@@ -46,7 +46,7 @@ def set_access_token_cookie(response: Response, token: str) -> None:
         max_age=settings.access_token_expire_minutes * 60,
         httponly=True,  # JS에서 읽을 수 없게
         secure=settings.is_production,  # 배포(HTTPS)에서만 Secure
-        samesite="lax",
+        samesite="none",
         path="/",
     )
 
@@ -56,6 +56,6 @@ def delete_access_token_cookie(response: Response) -> None:
         key=ACCESS_TOKEN_COOKIE,
         httponly=True,
         secure=settings.is_production,
-        samesite="lax",
+        samesite="none",
         path="/",
     )
