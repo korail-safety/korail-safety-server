@@ -1,4 +1,6 @@
+import json
 import logging
+import re
 from datetime import UTC, datetime
 from uuid import UUID
 
@@ -8,6 +10,8 @@ from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
 from app.ai.analysis_service import run_analysis
+from app.ai.openai_client import get_openai_client
+from app.services.narration import MAX_LINE_SECONDS, complete_line, record_line, time_shot
 
 #분석용
 from app.ai.schemas import (
@@ -24,12 +28,14 @@ from app.ai.schemas import (
 
 #스토리보드용
 from app.ai.storyboard_schemas import StoryboardResponse, StoryboardRevisionRequest, StoryboardScene
-from app.ai.storyboard_service import CHARS_PER_SECOND, generate_storyboard, regenerate_scene_image
+from app.ai.storyboard_service import generate_storyboard, regenerate_scene_image
 from app.api.deps import CurrentUser
 from app.core import storage
 from app.core.config import settings  # ← 새로 추가 (app.core로 시작하는 줄들 근처)
 from app.core.database import SessionLocal, get_db
 from app.core.errors import AppError
+from app.core.video_timing import BODY_SECONDS, MAX_VIDEO_SECONDS, narration_seconds
+from app.core.video_sections import section_headings
 from app.models.enums import ExtractedField, JobStatus, JobType, VideoStage
 from app.models.extracted_item import ExtractedItem
 from app.models.job import Job
@@ -201,21 +207,14 @@ def update_extracted_item(
     db.refresh(item)
     return _to_response(item)
 
-@router.get("/{video_id}/storyboard", response_model=StoryboardResponse)
-def get_storyboard(video_id: UUID, user: CurrentUser, db: Session = Depends(get_db)):
-    video = db.get(Video, video_id)
-    if video is None:
-        raise AppError(404, "VIDEO_NOT_FOUND", "영상을 찾을 수 없습니다.")
-    if video.created_by != user.id:
-        raise AppError(403, "FORBIDDEN", "본인 영상만 접근할 수 있습니다.")
-
+def _latest_storyboards(db: Session, video_id: UUID):
     latest_rev = (
         select(Storyboard.scene_index, func.max(Storyboard.revision).label("max_rev"))
         .where(Storyboard.video_id == video_id)
         .group_by(Storyboard.scene_index)
         .subquery()
     )
-    storyboard_rows = db.scalars(
+    return db.scalars(
         select(Storyboard)
         .join(
             latest_rev,
@@ -226,6 +225,16 @@ def get_storyboard(video_id: UUID, user: CurrentUser, db: Session = Depends(get_
         .order_by(Storyboard.scene_index)
     ).all()
 
+
+@router.get("/{video_id}/storyboard", response_model=StoryboardResponse)
+def get_storyboard(video_id: UUID, user: CurrentUser, db: Session = Depends(get_db)):
+    video = db.get(Video, video_id)
+    if video is None:
+        raise AppError(404, "VIDEO_NOT_FOUND", "영상을 찾을 수 없습니다.")
+    if video.created_by != user.id:
+        raise AppError(403, "FORBIDDEN", "본인 영상만 접근할 수 있습니다.")
+
+    storyboard_rows = _latest_storyboards(db, video_id)
     if not storyboard_rows:
         setup_job = db.scalar(
             select(Job)
@@ -299,11 +308,18 @@ def start_storyboard(
     user: CurrentUser,
     db: Session = Depends(get_db),
 ):
-    video = db.get(Video, video_id)
+    video = db.get(Video, video_id, with_for_update=True)
     if video is None:
         raise AppError(404, "VIDEO_NOT_FOUND", "영상을 찾을 수 없습니다.")
     if video.created_by != user.id:
         raise AppError(403, "FORBIDDEN", "본인 영상만 접근할 수 있습니다.")
+
+    planning = db.scalar(
+        select(Job.id).where(Job.video_id == video_id, Job.type == JobType.STORYBOARD,
+                             Job.scene_index.is_(None), Job.status == JobStatus.IN_PROGRESS).limit(1)
+    )
+    if planning:
+        return Response(status_code=202)
 
     existing = db.scalar(
         select(Storyboard.id).where(Storyboard.video_id == video_id).limit(1)
@@ -334,7 +350,7 @@ def create_storyboard_revision(
     user: CurrentUser,
     db: Session = Depends(get_db),
 ):
-    video = db.get(Video, video_id)
+    video = db.get(Video, video_id, with_for_update=True)
     if video is None:
         raise AppError(404, "VIDEO_NOT_FOUND", "영상을 찾을 수 없습니다.")
     if video.created_by != user.id:
@@ -355,27 +371,48 @@ def create_storyboard_revision(
     if in_progress is not None:
         raise AppError(409, "STORYBOARD_IN_PROGRESS", "이미 생성 중인 장면입니다.")
 
-    previous = db.scalar(
-        select(Storyboard)
-        .where(
-            Storyboard.video_id == video_id,
-            Storyboard.scene_index == body.scene_index,
-        )
-        .order_by(Storyboard.revision.desc())
-    )
+    scenes = _latest_storyboards(db, video_id)
+    previous = next((scene for scene in scenes if scene.scene_index == body.scene_index), None)
     if previous is None:
         raise AppError(400, "INVALID_INPUT", "존재하지 않는 장면 번호입니다.")
 
     new_description = previous.description
     new_duration_sec = previous.duration_sec
+    cues = previous.narration_cues
     if body.narration:
         new_description = body.narration
-        new_duration_sec = max(2, min(30, len(body.narration) // CHARS_PER_SECOND))
+        if cues:
+            sentences = re.split(r"(?<=[.!?。！？])\s+", new_description)
+            if not re.search(r"[.!?。！？]$", sentences[-1]):
+                sentences[-1] += "."
+            if not all(complete_line(text) for text in sentences):
+                raise AppError(400, "INVALID_INPUT", "대사를 완결된 한국어 문장으로 입력해 주세요.")
+            old_sections = [cue["section"] for cue in cues]
+            sections = old_sections if len(old_sections) == len(sentences) else [previous.section] * len(sentences)
+            recorded = [record_line(get_openai_client(), video_id, section, text)
+                        for section, text in zip(sections, sentences)]
+            if any(line["seconds"] > MAX_LINE_SECONDS for line in recorded):
+                raise AppError(400, "VIDEO_DURATION_EXCEEDED", "한 문장의 실제 낭독이 9초를 넘습니다. 짧은 문장으로 나눠 주세요.")
+            cues, new_duration_sec = time_shot(recorded, len(scenes))
+            if new_duration_sec > 15:
+                raise AppError(400, "VIDEO_DURATION_EXCEEDED", "실제 낭독과 관찰 시간이 장면당 15초를 초과합니다.")
+            new_description = " ".join(sentences)
+        else:
+            new_duration_sec = max(3, narration_seconds(body.narration))
+        other_seconds = sum(scene.duration_sec or 0 for scene in scenes if scene is not previous)
+        if new_duration_sec > (previous.duration_sec or 0) and other_seconds + new_duration_sec > BODY_SECONDS:
+            raise AppError(
+                400, "VIDEO_DURATION_EXCEEDED",
+                f"수정하면 본편이 {other_seconds + new_duration_sec}초입니다. 인트로 포함 "
+                f"{MAX_VIDEO_SECONDS}초에 맞게 본편 내레이션을 {BODY_SECONDS}초 이내로 줄여 주세요.",
+            )
 
     storyboard = Storyboard(
         video_id=video_id,
         scene_index=body.scene_index,
         revision=previous.revision + 1,
+        section=previous.section,
+        narration_cues=cues,
         prompt=previous.prompt,
         image_revision_request=body.image_instruction,
         motion_revision_request=body.motion_instruction,
@@ -414,12 +451,20 @@ def create_storyboard_revision(
 
 def _send_generation_webhook(job_id: int, video_id: UUID, scenes: list[dict]) -> None:
     try:
+        voices = {}
+        for scene in scenes:
+            cues = scene.get("narrationCues", [])
+            if cues:
+                elements = [{"type": "audio", "src": storage.presigned_url(cue["audio_key"]),
+                             "start": cue["start"]} for cue in cues]
+                voices[str(scene["index"])] = "".join("," + json.dumps(element) for element in elements)
         response = httpx.post(
             settings.make_generation_webhook_url,
             json={
                 "generationId": job_id,
                 "videoId": str(video_id),
-                "scenes": scenes,
+                "scenes": [{k: v for k, v in scene.items() if k != "narrationCues"} for scene in scenes],
+                "voiceElementsByIndex": voices,
                 "progressCallbackUrl": f"{settings.public_base_url}/internal/generation/progress",
                 "finalCallbackUrl": f"{settings.public_base_url}/internal/generation/callback",
                 "internalToken": settings.internal_api_token,
@@ -450,7 +495,7 @@ def trigger_generation(
     user: CurrentUser,
     db: Session = Depends(get_db),
 ):
-    video = db.get(Video, video_id)
+    video = db.get(Video, video_id, with_for_update=True)
     if video is None:
         raise AppError(404, "VIDEO_NOT_FOUND", "영상을 찾을 수 없습니다.")
     if video.created_by != user.id:
@@ -466,22 +511,7 @@ def trigger_generation(
     if in_progress is not None:
         raise AppError(409, "GENERATION_IN_PROGRESS", "이미 생성 중인 작업이 있습니다.")
     
-    subq = (
-        select(Storyboard.scene_index, func.max(Storyboard.revision).label("max_revision"))
-        .where(Storyboard.video_id == video_id)
-        .group_by(Storyboard.scene_index)
-        .subquery()
-    )
-    latest_storyboards = db.scalars(
-        select(Storyboard)
-        .join(
-            subq,
-            (Storyboard.scene_index == subq.c.scene_index)
-            & (Storyboard.revision == subq.c.max_revision),
-        )
-        .where(Storyboard.video_id == video_id)
-        .order_by(Storyboard.scene_index)
-    ).all()
+    latest_storyboards = _latest_storyboards(db, video_id)
     if not latest_storyboards:
         raise AppError(409, "STORYBOARD_NOT_READY", "스토리보드가 아직 없습니다.")
 
@@ -503,7 +533,8 @@ def trigger_generation(
 
     scenes_payload = []
     new_scene_results = {}
-    for sb in latest_storyboards:
+    headings = section_headings([sb.section for sb in latest_storyboards])
+    for sb, heading in zip(latest_storyboards, headings):
         index = sb.scene_index
         cached = previous_results.get(str(index))
         reuse = (
@@ -542,6 +573,15 @@ def trigger_generation(
             "errorCode": None,
             "storyboardId": sb.id,
             }
+        if sb.narration_cues:
+            scenes_payload[-1]["narrationCues"] = sb.narration_cues
+            source_key = cached["sceneSourceKey"] if reuse and cached.get("sceneSourceKey") else f"scenes/{video_id}/{job.id}/{index}.mp4"
+            new_scene_results[str(index)] = {
+                **new_scene_results[str(index)], "narrationCues": sb.narration_cues,
+                "durationSec": sb.duration_sec, "sceneSourceKey": source_key,
+            }
+        if heading:
+            new_scene_results[str(index)] = {**new_scene_results[str(index)], "sectionHeading": heading}
 
     job.scene_results = new_scene_results
     db.commit()

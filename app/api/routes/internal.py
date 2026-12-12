@@ -1,3 +1,5 @@
+import logging
+import re
 from datetime import UTC, datetime
 
 from fastapi import APIRouter, Depends, HTTPException
@@ -5,10 +7,16 @@ from fastapi import APIRouter, Depends, HTTPException
 from app.ai.schemas import CamelModel
 from app.api.deps import DbSession, verify_internal_token
 from app.core import storage
+from app.core.video_timing import BODY_SECONDS, MAX_VIDEO_SECONDS
 from app.models.job import Job, JobStatus
 from app.models.video import Video
 
 from app.services import library as library_service
+from app.services.video_duration import fit_render
+from app.services.narrated_render import render_narrated_body
+from app.services.section_overlay import labeled_scene_key
+
+logger = logging.getLogger(__name__)
 
 router = APIRouter(prefix="/internal", tags=["internal"], dependencies=[Depends(verify_internal_token)])
 
@@ -111,11 +119,22 @@ class DownloadUrlRequest(CamelModel):
     key: str
 
 @router.post("/generation/download-url")
-def issue_scene_download_url(payload: DownloadUrlRequest):
+def issue_scene_download_url(payload: DownloadUrlRequest, db: DbSession):
     if not payload.key.startswith("scenes/"):
         raise HTTPException(400, "invalid key")
 
-    download_url = storage.presigned_url(payload.key, expires_in=3600)
+    key = payload.key
+    match = re.fullmatch(r"scenes/([0-9a-f-]{36})/([0-9]{1,18})/([0-9]+)\.mp4", key)
+    if match:
+        video_id, job_id, index = match.groups()
+        job = db.get(Job, int(job_id))
+        if job and str(job.video_id) == video_id:
+            row = (job.scene_results or {}).get(index, {})
+            heading = row.get("sectionHeading")
+            if heading and not row.get("narrationCues"):
+                key = labeled_scene_key(key, heading)
+
+    download_url = storage.presigned_url(key, expires_in=3600)
     return {
         "downloadUrl": download_url,
         "expiresInSeconds": 3600,
@@ -133,24 +152,38 @@ class GenerationCallbackPayload(CamelModel):
     error_code: str | None = None
     scenes: list[SceneResultPayload] | None = None
 
+
+def _completed_render(job: Job, key: str | None, limit: int) -> tuple[str, int] | None:
+    output_key = f"videos/{job.video_id}/{job.id}/fitted-{limit}s.mp4"
+    try:
+        rows = job.scene_results or {}
+        if limit == BODY_SECONDS and rows and all(row.get("narrationCues") for row in rows.values()):
+            ordered = [rows[index] for index in sorted(rows, key=int)]
+            return render_narrated_body(ordered, f"videos/{job.video_id}/{job.id}/narrated.mp4")
+        if not key or not storage.exists(key):
+            return None
+        return fit_render(key, output_key, limit)
+    except Exception:
+        logger.exception("작업 %s MP4 재생 시간 검증 실패", job.id)
+        return None
+
+
 @router.post("/generation/callback")
 def generation_callback(payload: GenerationCallbackPayload, db: DbSession):
-    job = db.get(Job, payload.generation_id)
+    job = db.get(Job, payload.generation_id, with_for_update=True)
     if job is None:
         raise HTTPException(404, "job not found")
+    if job.status == JobStatus.COMPLETED:
+        return {"ok": True}
     video = db.get(Video, job.video_id)
-    upload_missing = (
-        payload.status == "COMPLETED"
-        and payload.video_key is not None
-        and not storage.exists(payload.video_key)
-    )
-    if payload.status == "COMPLETED" and not upload_missing:
+    completed = payload.status == "COMPLETED"
+    render = _completed_render(job, payload.video_key, BODY_SECONDS) if completed else None
+    if render:
         job.status = JobStatus.COMPLETED
-        job.error_code = None          # ← 추가: 이전 실패 기록 지우기
+        job.error_code = None
         job.progress = 100
-        video.video_key = payload.video_key
-        video.body_video_key = payload.video_key   # ← 추가: 최종 영상(인트로x) 원본도 같이 보관
-        video.duration_sec = payload.duration_sec
+        video.video_key, video.duration_sec = render
+        video.body_video_key = video.video_key
 
         if payload.scenes:
             results = dict(job.scene_results or {})
@@ -165,7 +198,7 @@ def generation_callback(payload: GenerationCallbackPayload, db: DbSession):
             job.scene_results = results
     else:
         job.status = JobStatus.FAILED
-        job.error_code = "E-305" if upload_missing else payload.error_code
+        job.error_code = "E-305" if completed else payload.error_code
     job.finished_at = datetime.now(UTC)
     db.commit()
     return {"ok": True}
@@ -181,29 +214,27 @@ class IntroCallbackPayload(CamelModel):
 
 @router.post("/intro/callback")
 def intro_callback(payload: IntroCallbackPayload, db: DbSession):
-    job = db.get(Job, payload.generation_id)
+    job = db.get(Job, payload.generation_id, with_for_update=True)
     if job is None:
         raise HTTPException(404, "job not found")
+    if job.status == JobStatus.COMPLETED:
+        return {"ok": True}
     video = db.get(Video, job.video_id)
     if video is None:
         raise HTTPException(404, "video not found")
-    # 완료인데 videoKey가 없으면 video_key를 None으로 덮어써 본편까지 잃으므로 실패로 본다
-    upload_missing = payload.status == "COMPLETED" and (
-        payload.video_key is None or not storage.exists(payload.video_key)
-    )
+    completed = payload.status == "COMPLETED"
+    render = _completed_render(job, payload.video_key, MAX_VIDEO_SECONDS) if completed else None
     job.finished_at = datetime.now(UTC)
-    if payload.status == "COMPLETED" and not upload_missing:
+    if render:
         job.status = JobStatus.COMPLETED
         job.error_code = None
         job.progress = 100
-        video.video_key = payload.video_key
-        video.duration_sec = payload.duration_sec
-        db.commit()
+        video.video_key, video.duration_sec = render
         library_service.save_video(
             db, video.created_by, video.id, video.title, video.accident_type.name
         )
     else:
         job.status = JobStatus.FAILED
-        job.error_code = "E-305" if upload_missing else payload.error_code
+        job.error_code = "E-305" if completed else payload.error_code
         db.commit()
     return {"ok": True}
