@@ -14,7 +14,7 @@ from app.core.config import settings
 from app.core.database import SessionLocal
 from app.core.video_timing import BODY_SECONDS
 from app.core.video_sections import SECTIONS
-from app.services.narration import MAX_LINE_SECONDS, complete_line, fits_speech_budget, record_line, time_shot
+from app.services.narration import MAX_LINE_SECONDS, MAX_SPEECH_SECONDS, complete_line, fits_speech_budget, plan_line, time_shot
 from app.models.enums import JobStatus, JobType
 from app.models.extracted_item import ExtractedItem
 from app.models.job import Job
@@ -118,7 +118,7 @@ def _assign_lines(shots, lines):
         raise ValueError("관찰 시간을 포함한 컷은 각각 15초, 본편은 27초 안에 들어야 합니다.")
 
 
-def _plan_visuals(client, report, recorded):
+def _plan_visuals(client, report, planned):
     direction = {
         "작업": "확정된 대본을 순서대로 보일 수 있는 최소한의 화면으로 묶는다. 보통 3~4컷이고 "
                 "같은 장소·판단 단서 또는 질문과 답은 한 화면에 둔다. 문장이나 구간명이 바뀌어도 "
@@ -127,69 +127,78 @@ def _plan_visuals(client, report, recorded):
                 "서로 다른 설비를 실제와 다른 위치에 배치하거나 직원이 현장을 벗어나게 해서 한 화면에 몰아넣지 않는다. "
                 "같은 단서의 질문과 답, 같은 상태의 결과 설명은 한 화면에 둔다. "
                 "구간명은 합성기가 음성 시점에 표시한다. 컷에는 포함하는 마지막 줄 번호를 쓴다.",
-        "대본": [{"번호": i, "구간": line["section"], "대사": line["text"], "실측 초": round(line["seconds"], 2)}
-               for i, line in enumerate(recorded, 1)],
+        "대본": [{"번호": i, "구간": line["section"], "대사": line["text"], "예상 초": round(line["seconds"], 2)}
+               for i, line in enumerate(planned, 1)],
         "보고서 분석": report,
     }
     for _ in range(2):
         plan = _plan_json(client, "scene_breakdown", SCENE_BREAKDOWN_SCHEMA, direction)
         shots = plan["scenes"]
         try:
-            _assign_lines(shots, recorded)
+            _assign_lines(shots, planned)
             return shots, plan["characters"]
         except ValueError as exc:
             direction["직전 구성 수정"] = f"{[s['last_line'] for s in shots]}: {exc}"
     raise ValueError("화면 묶음의 시간을 초과했습니다. 덜 중요한 설명을 줄이세요.")
 
 
-def plan_storyboard(client, report, video_id):
+def _timing_feedback(planned):
+    corrections = []
+    if not fits_speech_budget(planned):
+        total = sum(line["seconds"] for line in planned)
+        characters = sum(len(line["text"]) for line in planned)
+        target = max(1, int(characters * 20 / total))
+        corrections.append(
+            f"전체 낭독 {total:.2f}초가 한도 {MAX_SPEECH_SECONDS:g}초를 넘었습니다. "
+            f"예상 낭독 속도 기준으로 약 20초, 전체 {target}자 이내를 목표로 대본을 압축하세요. "
+            "반복되는 설명, 선택적인 질문·답, 부수 사건부터 덜어내고 사건·판단 단서·필수 안전 조건을 보존하세요."
+        )
+    for index, line in enumerate(planned, 1):
+        if line["seconds"] > MAX_LINE_SECONDS:
+            corrections.append(
+                f"{index}번 문장의 낭독은 {line['seconds']:.2f}초입니다. "
+                f"이 문장을 {MAX_LINE_SECONDS}초 이내로 간결하게 쓰세요."
+            )
+    return " ".join(corrections)
+
+
+def plan_storyboard(client, report):
     script_request = {
         "작업": "교육 목표 하나를 고르고 내레이션 대본만 쓴다. 이미지 수는 정하지 않는다. "
                 "단일 사고는 보통 3~4개의 완결된 문장으로 사건과 영향, 놓친 단서, 적용할 행동을 설명한다. "
                 "사고 당시 잘못된 후속 행동을 모범 조치로 구분하지 않는다. 같은 뜻의 질문과 결론을 반복하지 않는다. "
                 "정상 절차와 실제 사고를 구별하고 행동의 시점과 확인 대상이 명확해야 한다. "
                 "확인 장비 약어는 쉬운 우리말로 풀어 읽는다. 각 줄은 한 문장이다. 질문을 넣으면 다음 줄에 답한다.",
-        "시간": "보통 3문장 합계 70~95자 정도에서 시작해 실제 음성으로 검증한다. 교육 효과를 위해 낭독 18~22초와 관찰 시간을 확보한다.",
+        "시간": f"보통 3문장 합계 70~85자, 전체 낭독 18~22초를 목표로 한다. 대사 합계 한도는 {MAX_SPEECH_SECONDS:g}초, "
+                f"한 문장 한도는 {MAX_LINE_SECONDS}초다. 사건, 판단 단서, 예방 행동을 먼저 담고 반복되는 학습 질문은 생략한다.",
         "보고서 분석": report,
     }
+    draft = _plan_json(client, "narration_script", NARRATION_SCHEMA, script_request)["lines"]
+    review = {
+        "작업": "철도 안전교육 검수자로서 대본 각 문장을 보고서와 대조하고 완성 대본만 반환한다. "
+                "사건에서 서로 다른 두 대상이나 신호·실물 상태의 차이가 핵심이면 각각의 대상과 "
+                "관찰된 상태를 명시한다. 첫 문장만 들어도 실제 이상 상태와 영향이 드러나야 한다. "
+                "예방 행동에 실제로 무엇을, 어느 시점에, 어떤 단서로 확인할지 명시한다. "
+                "위치 확인과 작동 상태 확인 등 서로 다른 절차를 하나로 대체하지 않는다. "
+                "보고서 단계와 다른 시간으로 옮긴 행동은 바로잡는다. 핵심 단서와 예방 행동이 이어지게 한다. "
+                "위험 사건의 다음 행동을 예방 문장에 이어 붙이지 않는다. 중간 안전 조건을 생략한 채 "
+                "‘확인한 뒤 다음 단계로 진행합니다’라고 쓰지 않는다. 예방 문장은 해당 시점의 확인 행동에서 끝낸다. "
+                "문장마다 한 판단만 쓴다. 약어는 청취자가 이해할 짧은 한국어 명칭으로 풀어 읽는다. "
+                "이미 정확한 문장은 유지한다. 추상어·반복·부수 사건을 덜고 전체 분량은 늘리지 않는다.",
+        "시간": script_request["시간"], "보고서 분석": report, "대본": draft,
+    }
     for _ in range(3):
-        draft = _plan_json(client, "narration_script", NARRATION_SCHEMA, script_request)["lines"]
-        review = {
-            "작업": "철도 안전교육 검수자로서 대본 각 문장을 보고서와 대조하고 완성 대본만 반환한다. "
-                    "사건에서 서로 다른 두 대상이나 신호·실물 상태의 차이가 핵심이면 각각의 대상과 "
-                    "관찰된 상태를 명시한다. 첫 문장만 들어도 실제 이상 상태와 영향이 드러나야 한다. "
-                    "예방 행동에 실제로 무엇을, 어느 시점에, 어떤 단서로 확인할지 명시한다. "
-                    "위치 확인과 작동 상태 확인 등 서로 다른 절차를 하나로 대체하지 않는다. "
-                    "보고서 단계와 다른 시간으로 옮긴 행동은 바로잡는다. 핵심 단서와 예방 행동이 이어지게 한다. "
-                    "위험 사건의 다음 행동을 예방 문장에 이어 붙이지 않는다. 중간 안전 조건을 생략한 채 "
-                    "‘확인한 뒤 다음 단계로 진행합니다’라고 쓰지 않는다. 예방 문장은 해당 시점의 확인 행동에서 끝낸다. "
-                    "문장마다 한 판단만 쓴다. 약어는 청취자가 이해할 짧은 한국어 명칭으로 풀어 읽는다. "
-                    "이미 정확한 문장은 유지한다. 추상어·반복·부수 사건을 덜고 전체 분량은 늘리지 않는다.",
-            "시간": script_request["시간"], "보고서 분석": report, "대본": draft,
-        }
         lines = _plan_json(client, "reviewed_narration", NARRATION_SCHEMA, review)["lines"]
         try:
             _validate_script(lines)
-            recorded = [record_line(client, video_id, line["section"], line["text"]) for line in lines]
-            slowest = max(line["seconds"] for line in recorded)
-            if not fits_speech_budget(recorded) or slowest > MAX_LINE_SECONDS:
-                total = sum(line["seconds"] for line in recorded)
-                # Replan the entire lesson at this voice's observed pace. Never truncate a line.
-                characters = sum(len(line["text"]) for line in recorded)
-                target = max(1, int(characters * min(1, 20 / total)))
-                script_request["직전 음성 실측"] = [
-                    {"문장": line["text"], "초": round(line["seconds"], 2)} for line in recorded
-                ]
-                script_request["이번 전체 대본 목표 글자 수"] = target
-                script_request["시간"] = f"직전 실측 발화 속도를 기준으로 전체 대사를 공백 포함 약 {target}자 이내로 새로 쓴다."
-                logger.info("대본 재구성: 실측 %.2f초, %d자 → 전체 목표 %d자", total, characters, target)
-                raise ValueError(f"가장 긴 한 문장이 {slowest:.1f}초입니다. 한 문장에는 한 판단만 남겨 9초 이내로 읽히도록 나누세요. "
-                                 "질문, 반복된 주어, 부수 사건을 덜어내고 사건·단서·실천을 짧은 문장에 담으세요. "
-                                 "문장 끝과 필수 안전 조건을 보존하세요.")
-            return _plan_visuals(client, report, recorded)
+            planned = [plan_line(line["section"], line["text"]) for line in lines]
+            feedback = _timing_feedback(planned)
+            if feedback:
+                raise ValueError(feedback)
+            return _plan_visuals(client, report, planned)
         except ValueError as exc:
-            script_request.update({"직전 대본": lines, "수정할 사항": str(exc)})
-    raise ValueError(f"교육영상 대본 시간 검증 실패: {script_request['수정할 사항']}")
+            review = {**review, "대본": lines, "수정할 사항": str(exc)}
+    raise ValueError(f"교육영상 대본 검증 실패: {review['수정할 사항']}")
 
 
 def generate_storyboard(video_id, job_id: int) -> None:
@@ -204,7 +213,7 @@ def generate_storyboard(video_id, job_id: int) -> None:
 
             report = report_context(db, video_id)
             try:
-                scenes, characters = plan_storyboard(client, report, video_id)
+                scenes, characters = plan_storyboard(client, report)
             except Exception:
                 job.error_code = "E-201"
                 raise

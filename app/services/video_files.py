@@ -20,7 +20,7 @@ def delete_video_and_files(db: Session, video: Video) -> None:
     (파일만 남는 건 괜찮지만, 파일 없는 영상이 목록에 남으면 안 되므로).
     """
     video_id = video.id
-    keys = {video.video_key, video.thumbnail_key}
+    keys = {video.video_key, video.body_video_key, video.thumbnail_key}
     keys.add(db.scalar(select(Report.file_key).where(Report.video_id == video_id)))
     keys.update(db.scalars(select(Storyboard.image_key).where(Storyboard.video_id == video_id)))
     keys.discard(None)

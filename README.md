@@ -62,3 +62,18 @@ make/                # Make 시나리오 블루프린트 백업 (예정)
 | `docker compose down -v` | PostgreSQL 종료 + 데이터 삭제 |
 
 
+
+## 스캔 보고서의 원문 하이라이트
+
+서버에 Tesseract 5와 한국어 인식 데이터(`kor.traineddata`)를 설치한다.
+Ubuntu에서는 `apt install tesseract-ocr tesseract-ocr-kor`, macOS에서는
+`brew install tesseract tesseract-lang`으로 설치할 수 있다. 저해상도 보고서에는
+Tesseract의 `tessdata_best` 한국어 모델을 권장한다. 실행 파일이 PATH에 없으면
+`.env`의 `TESSERACT_CMD`에 절대 경로를 지정한다.
+
+새 분석은 PDF 자체의 텍스트 위치를 먼저 확인하고, 이미지에 있는 인용문은 페이지별
+OCR로 찾는다. 이미 분석한 영상은 다음 명령으로 빠진 근거 좌표만 채울 수 있다.
+
+```bash
+uv run python -m app.ai.backfill_source_rects <video-id>
+```

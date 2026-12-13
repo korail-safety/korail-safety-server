@@ -52,3 +52,7 @@ class UpdateVideoInfoRequest(CamelModel):
 
     file_name: VideoTitle
     accident_type_name: AccidentTypeName
+
+
+class SaveVideoRequest(UpdateVideoInfoRequest):
+    preview_generation_id: int | None = None
