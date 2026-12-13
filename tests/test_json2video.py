@@ -51,10 +51,32 @@ class SingleRenderTest(unittest.TestCase):
         self.assertEqual((video["loop"], video["muted"]), (1, True))
         self.assertEqual(scenes[1]["elements"][0]["speed"], 1.2)
         self.assertEqual((caption["duration"], heading["duration"], audio2["start"]), (2.25, 2.25, 2.25))
-        self.assertEqual((caption2["text"], caption2["duration"]), ('두 번째 "문장"', 2.75))
+        self.assertIn(">두 번째 &quot;문장&quot;<", caption2["html"])
+        self.assertEqual(caption2["duration"], 2.75)
         self.assertEqual(audio["src"], "signed/voice-1.wav")
-        self.assertEqual([heading["text"], heading2["text"], scenes[1]["elements"][-1]["text"]],
-                         ["1. 사건개요", "2. 사고 원인", "2. 사고 원인"])
+        for overlay, label in zip((heading, heading2, scenes[1]["elements"][-1]),
+                                  ("1. 사건개요", "2. 사고 원인", "2. 사고 원인"), strict=True):
+            self.assertIn(f">{label}<", overlay["html"])
+
+    def test_narrated_caption_wraps_only_at_spaces_and_pads_both_boxes(self):
+        text = "테스트 화면에서 자막 상자의 줄바꿈과 여백을 확인합니다."
+        shot = row(1, "사건개요")
+        shot["narrationCues"][0]["text"] = text
+        with patch.object(json2video.storage, "presigned_url", return_value="clip"):
+            scene, = json2video.narrated_body_scenes([shot], {shot["sceneSourceKey"]: 5})
+        _, voice, caption, heading = scene["elements"]
+        self.assertEqual(voice["text"], text)
+        self.assertIn(">테스트 화면에서 자막 상자의\n줄바꿈과 여백을 확인합니다.<", caption["html"])
+        self.assertIn('.korail-label{white-space:pre', caption["html"])
+        self.assertIn('<span class="korail-label"', heading["html"])
+        self.assertIn("padding:14px 24px", caption["html"])
+        self.assertIn("padding:10px 24px", heading["html"])
+
+    def test_unspaced_term_explicit_break_and_literal_markup_survive_layout(self):
+        term = "철도안전관리체계" * 3 + "-KTX"
+        caption = json2video._text(f"{term}\n<확인> & 점검", 0, 5, heading=False)
+        self.assertIn(f">{term}\n&lt;확인&gt; &amp; 점검<", caption["html"])
+        self.assertNotIn("font:700 38px", caption["html"])
 
     def test_only_negotiated_and_fully_timed_jobs_select_the_new_mode(self):
         for version, second, expected in [(None, row(2, "사고 원인"), False), (1, {}, False),

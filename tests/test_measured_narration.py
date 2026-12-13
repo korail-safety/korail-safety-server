@@ -3,6 +3,7 @@ from unittest.mock import patch
 
 from app.ai.storyboard_service import _assign_lines, _timing_feedback, _validate_script, plan_storyboard
 from app.core.video_sections import section_headings
+from app.core.video_timing import narration_seconds
 from app.services import narration
 from app.services.narration import fits_speech_budget, time_shot
 
@@ -15,7 +16,9 @@ class MeasuredNarrationTest(unittest.TestCase):
     def test_storyboard_timing_needs_only_the_script(self):
         cue = narration.plan_line("사건개요", "  문을 확인합니다.  ")
         self.assertEqual(cue["text"], "문을 확인합니다.")
-        self.assertGreater(cue["seconds"], 0)
+        self.assertEqual(cue["seconds"], 9 / 7)
+        self.assertEqual(narration_seconds(cue["text"]), 2)
+        self.assertEqual(_timing_feedback([cue]), "")
         self.assertNotIn("audio_key", cue)
 
     def test_cutoff_and_unanswered_question(self):
