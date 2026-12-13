@@ -18,7 +18,7 @@ from app.models.video import Video
 
 from app.services import library as library_service
 from app.services import scene_preview as preview
-from app.services.json2video import intro_scene, timed_scenes
+from app.services.json2video import intro_scene, narrated_body_scenes, timed_scenes
 
 
 router = APIRouter(prefix="/internal", tags=["internal"], dependencies=[Depends(verify_internal_token)])
@@ -26,7 +26,7 @@ router = APIRouter(prefix="/internal", tags=["internal"], dependencies=[Depends(
 # 진행률(0~100) 배분: 장면 영상 만들기가 제일 오래 걸려서 0~70%를 준다
 SCENES_PROGRESS_MAX = 70
 # Make가 progress 없이 단계만 보낼 때 쓰는 기본값
-STEP_DEFAULT_PROGRESS = {"ADD_NARRATION": 75, "MERGE_VIDEO": 90}
+STEP_DEFAULT_PROGRESS = {"ADD_NARRATION": preview.NARRATION_PROGRESS, "MERGE_VIDEO": 90}
 
 
 def _raise_progress(job: Job, value: int) -> None:
@@ -51,6 +51,7 @@ class SceneProgressPayload(CamelModel):
     status: str
     scene_video_url: str | None = None
     error_code: str | None = None
+    provider_request_id: str | None = None
 
 @router.post("/generation/progress")
 def report_scene_progress(payload: SceneProgressPayload, db: DbSession):
@@ -59,6 +60,19 @@ def report_scene_progress(payload: SceneProgressPayload, db: DbSession):
         raise HTTPException(404, "job not found")
     results = dict(job.scene_results or {})
     existing = results.get(str(payload.index), {})
+    if preview.is_rendered_body(job):
+        if not existing:
+            raise HTTPException(400, "unknown scene index")
+        if job.status == JobStatus.COMPLETED or existing.get("status") in ("COMPLETED", "FAILED"):
+            return {"ok": True}
+        if payload.provider_request_id and payload.status == "IN_PROGRESS":
+            existing = dict(existing)
+            existing.setdefault("providerRequestId", payload.provider_request_id)
+            existing.setdefault("submittedAt", datetime.now(UTC).isoformat())
+        if payload.status == "FAILED" and job.status == JobStatus.IN_PROGRESS:
+            job.status = JobStatus.FAILED
+            job.error_code = payload.error_code or "E-301"
+            job.finished_at = datetime.now(UTC)
     results[str(payload.index)] = {
         **existing,
         "status": payload.status,
@@ -127,12 +141,20 @@ def report_generation_step(payload: StepUpdatePayload, db: DbSession):
             db.commit()
             # Make's filter ahead of JSON2Video must stop here, including on repeated notifications.
             return {"ok": False}
-        _raise_progress(job, payload.progress or STEP_DEFAULT_PROGRESS.get(payload.step, 0))
+        if payload.step == "ADD_NARRATION":
+            _raise_progress(job, max(preview.NARRATION_PROGRESS, payload.progress or 0))
+        elif payload.step == "GENERATE_SCENES":
+            _raise_progress(job, min(SCENES_PROGRESS_MAX, payload.progress or 0))
         db.commit()
         return {"ok": True}
     if job.step == preview.RENDER_SENT:
         return {"ok": False}
     response = {"ok": True}
+    body = preview.is_rendered_body(job) and job.type == JobType.GENERATION
+    if body and payload.step == "GENERATE_SCENES":
+        if any(row.get("parallelDispatchId") == job.id for row in rows.values()):
+            return {"ok": False}
+        job.scene_results = {key: {**row, "parallelDispatchId": job.id} for key, row in rows.items()}
     if payload.step == "MERGE_VIDEO" and job.intro_title:
         if payload.intro_render_version != 1:
             job.status = JobStatus.FAILED
@@ -141,7 +163,21 @@ def report_generation_step(payload: StepUpdatePayload, db: DbSession):
             db.commit()
             return {"ok": False, "errorCode": job.error_code}
         response["introScenePrefix"] = json.dumps(intro_scene(job.intro_title), ensure_ascii=False) + ","
-    if (payload.step == "MERGE_VIDEO" and payload.timed_render_version == 1
+    if body and payload.step in ("ADD_NARRATION", "MERGE_VIDEO") and any(
+        row.get("status") != "COMPLETED" for row in rows.values()
+    ):
+        job.status, job.error_code, job.finished_at = JobStatus.FAILED, "E-305", datetime.now(UTC)
+        db.commit()
+        return {"ok": False}
+    if body and payload.step == "MERGE_VIDEO":
+        try:
+            scenes = narrated_body_scenes([rows[k] for k in sorted(rows, key=int)], payload.source_durations)
+        except ValueError:
+            job.status, job.error_code, job.finished_at = JobStatus.FAILED, "E-305", datetime.now(UTC)
+            db.commit()
+            return {"ok": False}
+        response["timedScenes"] = ",".join(json.dumps(scene, ensure_ascii=False) for scene in scenes)
+    elif (payload.step == "MERGE_VIDEO" and payload.timed_render_version == 1
             and rows and all(row.get("narrationCues") for row in rows.values())):
         ordered = [rows[index] for index in sorted(rows, key=int)]
         try:
@@ -155,8 +191,8 @@ def report_generation_step(payload: StepUpdatePayload, db: DbSession):
         # The Make aggregator supplies a comma-separated list inside the movie's scenes array.
         response["timedScenes"] = ",".join(json.dumps(scene, ensure_ascii=False) for scene in scenes)
         job.scene_results = {index: {**row, "timedRenderVersion": 1} for index, row in rows.items()}
-    job.step = (preview.RENDER_SENT if payload.step == "MERGE_VIDEO" and job.type == JobType.INTRO
-                and job.intro_title else payload.step)
+    single_render = body or (job.type == JobType.INTRO and job.intro_title)
+    job.step = preview.RENDER_SENT if payload.step == "MERGE_VIDEO" and single_render else payload.step
     if payload.progress is not None:
         # Make가 직접 보낸 값이 우선
         job.progress = min(max(payload.progress, 0), 100)
@@ -208,6 +244,8 @@ def _completed_render(job: Job, payload: RenderCallbackPayload, limit: int, corr
     intro_seconds = INTRO_SECONDS if job.intro_title else 0
     if intro_seconds and seconds <= intro_seconds:
         return None
+    if preview.is_rendered_body(job) and job.type == JobType.GENERATION:
+        return key, math.ceil(seconds)
     if (intro_seconds or limit == BODY_SECONDS) and rows and all(row.get("narrationCues") for row in rows.values()):
         expected = intro_seconds + sum(row["durationSec"] for row in rows.values())
         if (not all(row.get("timedRenderVersion") == 1 for row in rows.values())
@@ -263,7 +301,7 @@ def generation_callback(payload: GenerationCallbackPayload, db: DbSession, corre
     if corrected and job.step != "FIT_VIDEO":
         return {"ok": True}
     limit = MAX_VIDEO_SECONDS if job.intro_title else BODY_SECONDS
-    if job.step != preview.PREPARING and not job.intro_title and _request_fit(job, payload, limit, corrected):
+    if not preview.is_rendered_body(job) and job.step != preview.PREPARING and not job.intro_title and _request_fit(job, payload, limit, corrected):
         db.commit()
         return {"ok": True}
     video = db.get(Video, job.video_id)
@@ -289,7 +327,7 @@ def generation_callback(payload: GenerationCallbackPayload, db: DbSession, corre
             job.scene_results = results
     else:
         job.status = JobStatus.FAILED
-        if completed and job.intro_title and (payload.render_duration_sec or 0) > MAX_VIDEO_SECONDS:
+        if completed and (job.intro_title or preview.is_rendered_body(job)) and (payload.render_duration_sec or 0) > limit:
             job.error_code = "E-306"
         else:
             job.error_code = "E-305" if completed else payload.error_code

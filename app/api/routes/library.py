@@ -2,7 +2,7 @@ import uuid
 from pathlib import PurePath
 from typing import Annotated
 
-from fastapi import APIRouter, BackgroundTasks, Query, Response, status
+from fastapi import APIRouter, BackgroundTasks, Form, Query, Response, UploadFile, status
 from sqlalchemy import select
 
 from app.ai.schemas import GenerationStatusResponse
@@ -21,6 +21,7 @@ from app.schemas.library import (
     SaveVideoRequest,
     UpdateVideoInfoRequest,
 )
+from app.services.browser_movie import final_duration
 from app.services import library as library_service
 from app.services import accident_type as accident_types
 from app.services import scene_preview as preview
@@ -117,6 +118,8 @@ def save_video(
     generation = None
     if video.stage == VideoStage.GENERATION or body.preview_generation_id is not None:
         generation = preview.latest_generation(db, video_id)
+    if generation and preview.is_rendered_body(generation) and video.stage != VideoStage.COMPLETED:
+        raise AppError(409, "BROWSER_INTRO_REQUIRED", "미리 본 본편에 제목 인트로를 붙여 저장해 주세요.")
     if body.preview_generation_id is not None:
         if generation is None or body.preview_generation_id != generation.id:
             raise AppError(409, "PREVIEW_CHANGED", "장면이 바뀌었습니다. 다시 확인해 주세요.")
@@ -173,3 +176,59 @@ def get_save_status(video_id: uuid.UUID, user: CurrentUser, db: DbSession):
     if job is None:
         raise AppError(404, "JOB_NOT_FOUND", "저장 작업이 없습니다.")
     return GenerationStatusResponse(status=job.status, step=job.step, progress=job.progress, error_code=job.error_code)
+
+
+@save_router.get("/{video_id}/body-assets/{asset}")
+def body_asset(video_id: uuid.UUID, asset: str, generation_id: int, user: CurrentUser, db: DbSession):
+    video = db.get(Video, video_id)
+    if video is None or video.created_by != user.id:
+        raise AppError(404, "VIDEO_NOT_FOUND")
+    job = preview.latest_generation(db, video_id)
+    if (not job or job.id != generation_id or job.status != JobStatus.COMPLETED
+            or not preview.is_rendered_body(job) or not video.body_video_key):
+        raise AppError(409, "PREVIEW_CHANGED")
+    if asset == "intro":
+        return Response(storage.read_bytes("assets/intro/template_vertical.png"), media_type="image/png")
+    if asset == "body":
+        return Response(storage.read_bytes(video.body_video_key), media_type="video/mp4")
+    raise AppError(404, "NOT_FOUND")
+
+
+@save_router.post("/{video_id}/save-with-intro")
+def save_with_intro(video_id: uuid.UUID, movie: UploadFile, user: CurrentUser, db: DbSession,
+                    file_name: Annotated[str, Form(alias="fileName", min_length=1, max_length=100)],
+                    accident_type_name: Annotated[str, Form(alias="accidentTypeName", min_length=1, max_length=30)],
+                    generation_id: Annotated[int, Form(alias="previewGenerationId")]):
+    video = db.get(Video, video_id, with_for_update=True)
+    if video is None or video.created_by != user.id:
+        raise AppError(404, "VIDEO_NOT_FOUND")
+    generation = preview.latest_generation(db, video_id)
+    if (not generation or generation.id != generation_id or generation.status != JobStatus.COMPLETED
+            or not preview.is_rendered_body(generation) or not video.body_video_key):
+        raise AppError(409, "PREVIEW_CHANGED")
+    title, accident = file_name.strip(), accident_type_name.strip()
+    if not title or not accident:
+        raise AppError(400, "INVALID_INPUT")
+    if video.stage == VideoStage.COMPLETED:
+        if video.title == title and video.accident_type and video.accident_type.name == accident:
+            return {"status": "COMPLETED"}
+        raise AppError(409, "ALREADY_SAVED")
+    if video.stage != VideoStage.GENERATION:
+        raise AppError(409, "INVALID_STAGE")
+    body = storage.read_bytes(video.body_video_key)
+    # The original bytes are retained. Only a static H.264 picture and MP4 metadata are added.
+    max_bytes = len(body) + 8 * 1024 * 1024
+    if movie.size is not None and movie.size > max_bytes:
+        raise AppError(413, "FILE_TOO_LARGE")
+    data = movie.file.read(max_bytes + 1)
+    if len(data) > max_bytes:
+        raise AppError(413, "FILE_TOO_LARGE")
+    try:
+        seconds = final_duration(body, data)
+    except ValueError as exc:
+        raise AppError(400, "INVALID_VIDEO", str(exc)) from exc
+    key = f"videos/{video.id}/{generation.id}/titled-{uuid.uuid4().hex}.mp4"
+    storage.upload_bytes(key, data, "video/mp4")
+    video.video_key, video.duration_sec = key, seconds
+    library_service.save_video(db, user.id, video.id, title, accident)
+    return {"status": "COMPLETED"}

@@ -14,7 +14,7 @@ from app.core.config import settings
 from app.core.database import SessionLocal
 from app.core.video_timing import BODY_SECONDS
 from app.core.video_sections import SECTIONS
-from app.services.narration import MAX_LINE_SECONDS, MAX_SPEECH_SECONDS, complete_line, fits_speech_budget, record_line, time_shot
+from app.services.narration import MAX_LINE_SECONDS, MAX_SPEECH_SECONDS, complete_line, fits_speech_budget, plan_line, time_shot
 from app.models.enums import JobStatus, JobType
 from app.models.extracted_item import ExtractedItem
 from app.models.job import Job
@@ -118,7 +118,7 @@ def _assign_lines(shots, lines):
         raise ValueError("관찰 시간을 포함한 컷은 각각 15초, 본편은 27초 안에 들어야 합니다.")
 
 
-def _plan_visuals(client, report, recorded):
+def _plan_visuals(client, report, planned):
     direction = {
         "작업": "확정된 대본을 순서대로 보일 수 있는 최소한의 화면으로 묶는다. 보통 3~4컷이고 "
                 "같은 장소·판단 단서 또는 질문과 답은 한 화면에 둔다. 문장이나 구간명이 바뀌어도 "
@@ -127,33 +127,33 @@ def _plan_visuals(client, report, recorded):
                 "서로 다른 설비를 실제와 다른 위치에 배치하거나 직원이 현장을 벗어나게 해서 한 화면에 몰아넣지 않는다. "
                 "같은 단서의 질문과 답, 같은 상태의 결과 설명은 한 화면에 둔다. "
                 "구간명은 합성기가 음성 시점에 표시한다. 컷에는 포함하는 마지막 줄 번호를 쓴다.",
-        "대본": [{"번호": i, "구간": line["section"], "대사": line["text"], "실측 초": round(line["seconds"], 2)}
-               for i, line in enumerate(recorded, 1)],
+        "대본": [{"번호": i, "구간": line["section"], "대사": line["text"], "예상 초": round(line["seconds"], 2)}
+               for i, line in enumerate(planned, 1)],
         "보고서 분석": report,
     }
     for _ in range(2):
         plan = _plan_json(client, "scene_breakdown", SCENE_BREAKDOWN_SCHEMA, direction)
         shots = plan["scenes"]
         try:
-            _assign_lines(shots, recorded)
+            _assign_lines(shots, planned)
             return shots, plan["characters"]
         except ValueError as exc:
             direction["직전 구성 수정"] = f"{[s['last_line'] for s in shots]}: {exc}"
     raise ValueError("화면 묶음의 시간을 초과했습니다. 덜 중요한 설명을 줄이세요.")
 
 
-def _timing_feedback(recorded):
+def _timing_feedback(planned):
     corrections = []
-    if not fits_speech_budget(recorded):
-        total = sum(line["seconds"] for line in recorded)
-        characters = sum(len(line["text"]) for line in recorded)
+    if not fits_speech_budget(planned):
+        total = sum(line["seconds"] for line in planned)
+        characters = sum(len(line["text"]) for line in planned)
         target = max(1, int(characters * 20 / total))
         corrections.append(
             f"전체 낭독 {total:.2f}초가 한도 {MAX_SPEECH_SECONDS:g}초를 넘었습니다. "
-            f"실제 발화 속도 기준으로 약 20초, 전체 {target}자 이내를 목표로 대본을 압축하세요. "
+            f"예상 낭독 속도 기준으로 약 20초, 전체 {target}자 이내를 목표로 대본을 압축하세요. "
             "반복되는 설명, 선택적인 질문·답, 부수 사건부터 덜어내고 사건·판단 단서·필수 안전 조건을 보존하세요."
         )
-    for index, line in enumerate(recorded, 1):
+    for index, line in enumerate(planned, 1):
         if line["seconds"] > MAX_LINE_SECONDS:
             corrections.append(
                 f"{index}번 문장의 낭독은 {line['seconds']:.2f}초입니다. "
@@ -162,7 +162,7 @@ def _timing_feedback(recorded):
     return " ".join(corrections)
 
 
-def plan_storyboard(client, report, video_id):
+def plan_storyboard(client, report):
     script_request = {
         "작업": "교육 목표 하나를 고르고 내레이션 대본만 쓴다. 이미지 수는 정하지 않는다. "
                 "단일 사고는 보통 3~4개의 완결된 문장으로 사건과 영향, 놓친 단서, 적용할 행동을 설명한다. "
@@ -191,14 +191,11 @@ def plan_storyboard(client, report, video_id):
         lines = _plan_json(client, "reviewed_narration", NARRATION_SCHEMA, review)["lines"]
         try:
             _validate_script(lines)
-            with ThreadPoolExecutor(max_workers=3) as executor:
-                recordings = [executor.submit(record_line, client, video_id, line["section"], line["text"])
-                              for line in lines]
-                recorded = [recording.result() for recording in recordings]
-            feedback = _timing_feedback(recorded)
+            planned = [plan_line(line["section"], line["text"]) for line in lines]
+            feedback = _timing_feedback(planned)
             if feedback:
                 raise ValueError(feedback)
-            return _plan_visuals(client, report, recorded)
+            return _plan_visuals(client, report, planned)
         except ValueError as exc:
             review = {**review, "대본": lines, "수정할 사항": str(exc)}
     raise ValueError(f"교육영상 대본 검증 실패: {review['수정할 사항']}")
@@ -216,7 +213,7 @@ def generate_storyboard(video_id, job_id: int) -> None:
 
             report = report_context(db, video_id)
             try:
-                scenes, characters = plan_storyboard(client, report, video_id)
+                scenes, characters = plan_storyboard(client, report)
             except Exception:
                 job.error_code = "E-201"
                 raise

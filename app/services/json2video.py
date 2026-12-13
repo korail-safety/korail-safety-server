@@ -6,6 +6,7 @@ from html import escape
 from app.core import storage
 from app.core.video_sections import section_headings
 from app.core.video_timing import BODY_SECONDS, INTRO_SECONDS
+from app.services.narration import SPEED, VOICE_ID
 
 
 def intro_scene(title: str) -> dict:
@@ -92,7 +93,41 @@ def timed_scenes(rows: list[dict], source_durations: dict[str, float]) -> list[d
 def legacy_heading_elements(description: str, heading: str) -> list[dict]:
     # Supplying custom elements replaces Make's default voice in older storyboards.
     return [
-        {"type": "voice", "model": "elevenlabs-v4", "voice": "fHzGR8qcnsDR2uaj9r16",
-         "text": description, "speed": 1, "volume": 1},
+        {"type": "voice", "model": "elevenlabs-v4", "voice": VOICE_ID,
+         "text": description, "speed": SPEED, "volume": 1},
         _text(heading, 0, -2, heading=True),
     ]
+
+
+def narrated_body_scenes(rows: list[dict], source_durations: dict[str, float]) -> list[dict]:
+    """The voice sets the cut length. Captions and pictures end with it."""
+    cuts = []
+    for row in rows:
+        source = row["sceneSourceKey"]
+        duration = source_durations.get(source)
+        if not duration or duration <= 0:
+            raise ValueError("장면 원본 길이를 확인할 수 없습니다.")
+        url = storage.presigned_url(source)
+        cues = row.get("narrationCues") or [
+            {"text": row["description"], "start": 0, "section": None}
+        ]
+        for cue in cues:
+            text = cue["text"].strip()
+            if not text:
+                raise ValueError("장면 내레이션이 비어 있습니다.")
+            cuts.append((url, float(cue.get("start", 0)) % duration, text,
+                         cue.get("section"), row.get("sectionHeading")))
+    headings = section_headings([cut[3] for cut in cuts])
+    scenes = []
+    for (url, seek, text, _, fallback), heading in zip(cuts, headings):
+        elements = [
+            {"type": "video", "src": url, "seek": seek, "muted": True,
+             "duration": -2, "loop": -1, "resize": "contain"},
+            {"type": "voice", "model": "elevenlabs-v4", "voice": VOICE_ID,
+             "text": text, "volume": 1, "speed": SPEED},
+            _text(text, 0, -2, heading=False),
+        ]
+        if heading or fallback:
+            elements.append(_text(heading or fallback, 0, -2, heading=True))
+        scenes.append({"elements": elements})
+    return scenes

@@ -52,6 +52,7 @@ class PreviewScene(CamelModel):
 
 class GenerationResultResponse(CamelModel):  # GET /videos/{video_id}/result에서 응답받을 때
     video_url: str | None = None
+    browser_intro: bool = False
     preview_generation_id: int | None = None
     scenes: list[PreviewScene] = Field(default_factory=list)
     save_status: str | None = None

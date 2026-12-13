@@ -18,8 +18,24 @@ from app.services.json2video import legacy_heading_elements
 
 logger = logging.getLogger(__name__)
 PREPARING = "PREPARE_SCENES"
+PREPARING_NARRATION = "PREPARE_NARRATION"
+NARRATION_PROGRESS = 75
 READY = "PREVIEW_READY"
 RENDER_SENT = "FINAL_RENDER_SUBMITTED"
+
+
+def is_rendered_body(job: Job) -> bool:
+    rows = job.scene_results or {}
+    return bool(rows) and all(row.get("bodyPreviewVersion") == 1 for row in rows.values())
+
+
+def display_step(job: Job) -> str | None:
+    # Scene uploads can reach 70%; the next milestone is Make's ADD_NARRATION callback.
+    if job.step == RENDER_SENT and job.type == JobType.GENERATION and is_rendered_body(job):
+        return "MERGE_VIDEO"
+    if job.step == PREPARING and (job.progress or 0) >= NARRATION_PROGRESS:
+        return PREPARING_NARRATION
+    return job.step
 
 
 def latest_generation(db: Session, video_id: UUID) -> Job | None:
@@ -82,6 +98,8 @@ def send_generation_webhook(job_id: int, video_id: UUID, scenes: list[dict]) -> 
         voices = {}
         for scene in scenes:
             cues = scene.get("narrationCues", [])
+            if scene.get("bodyPreviewVersion") == 1:
+                continue  # The body render supplies the voice and captions together.
             if cues:
                 elements = [{"type": "audio", "src": storage.presigned_url(cue["audio_key"]),
                              "start": cue["start"]} for cue in cues]

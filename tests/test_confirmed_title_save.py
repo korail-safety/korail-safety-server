@@ -52,6 +52,16 @@ class ConfirmedTitleSaveTest(unittest.TestCase):
                                       "1": {"sceneSourceKey": f"scenes/{video_id}/1/1.mp4"}})
             db = Mock()
             db.get.return_value = job
+            for reported, progress, expected in (
+                ("GENERATE_SCENES", 100, preview.PREPARING),
+                ("ADD_NARRATION", 1, preview.PREPARING_NARRATION),
+                ("GENERATE_SCENES", 10, preview.PREPARING_NARRATION),
+            ):
+                update = internal.StepUpdatePayload(generationId=1, step=reported, progress=progress)
+                self.assertTrue(internal.report_generation_step(update, db)["ok"])
+                self.assertEqual(preview.display_step(job), expected)
+            self.assertEqual(job.step, preview.PREPARING)
+            self.assertEqual(job.progress, 75)
             step = internal.StepUpdatePayload(generationId=1, step="MERGE_VIDEO")
             with patch.object(internal.storage, "exists", return_value=uploaded):
                 self.assertFalse(internal.report_generation_step(step, db)["ok"])
@@ -77,7 +87,7 @@ class ConfirmedTitleSaveTest(unittest.TestCase):
         db = Mock()
         db.get.return_value = SimpleNamespace(id=video_id, created_by=1, stage=VideoStage.GENERATION,
                                               accident_type=SimpleNamespace(name="철도사고"))
-        generation = SimpleNamespace(id=4, status=JobStatus.COMPLETED)
+        generation = SimpleNamespace(id=4, status=JobStatus.COMPLETED, scene_results={})
         final = SimpleNamespace(status=JobStatus.IN_PROGRESS, intro_title="확정 제목")
         tasks = Mock()
         user = SimpleNamespace(id=1)

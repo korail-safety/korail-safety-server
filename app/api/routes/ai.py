@@ -7,9 +7,8 @@ from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
 from app.ai.analysis_service import run_analysis
-from app.ai.openai_client import get_openai_client
 from app.services import scene_preview as preview
-from app.services.narration import MAX_LINE_SECONDS, complete_line, record_line, time_shot
+from app.services.narration import MAX_LINE_SECONDS, complete_line, plan_line, time_shot
 
 #분석용
 from app.ai.schemas import (
@@ -391,13 +390,13 @@ def create_storyboard_revision(
                 raise AppError(400, "INVALID_INPUT", "대사를 완결된 한국어 문장으로 입력해 주세요.")
             old_sections = [cue["section"] for cue in cues]
             sections = old_sections if len(old_sections) == len(sentences) else [previous.section] * len(sentences)
-            recorded = [record_line(get_openai_client(), video_id, section, text)
+            planned = [plan_line(section, text)
                         for section, text in zip(sections, sentences)]
-            if any(line["seconds"] > MAX_LINE_SECONDS for line in recorded):
-                raise AppError(400, "VIDEO_DURATION_EXCEEDED", "한 문장의 실제 낭독이 9초를 넘습니다. 짧은 문장으로 나눠 주세요.")
-            cues, new_duration_sec = time_shot(recorded, len(scenes))
+            if any(line["seconds"] > MAX_LINE_SECONDS for line in planned):
+                raise AppError(400, "VIDEO_DURATION_EXCEEDED", "한 문장의 예상 낭독이 9초를 넘습니다. 짧은 문장으로 나눠 주세요.")
+            cues, new_duration_sec = time_shot(planned, len(scenes))
             if new_duration_sec > 15:
-                raise AppError(400, "VIDEO_DURATION_EXCEEDED", "실제 낭독과 관찰 시간이 장면당 15초를 초과합니다.")
+                raise AppError(400, "VIDEO_DURATION_EXCEEDED", "예상 낭독과 관찰 시간이 장면당 15초를 초과합니다.")
             new_description = " ".join(sentences)
         else:
             new_duration_sec = max(3, narration_seconds(body.narration))
@@ -489,7 +488,7 @@ def trigger_generation(
     previous_results = (previous_job.scene_results or {}) if previous_job else {}
 
     job = Job(video_id=video_id, type=JobType.GENERATION, status=JobStatus.IN_PROGRESS,
-              step=preview.PREPARING)
+              step="GENERATE_SCENES")
     video.video_key = None
     video.body_video_key = None
     video.duration_sec = None
@@ -545,9 +544,10 @@ def trigger_generation(
             "storyboardId": sb.id,
             }
         new_scene_results[str(index)].update(
-            sceneSourceKey=source_key or f"scenes/{video_id}/{job.id}/{index}.mp4",
+            bodyPreviewVersion=1, sceneSourceKey=source_key or f"scenes/{video_id}/{job.id}/{index}.mp4",
             description=sb.description or "", durationSec=sb.duration_sec,
         )
+        scenes_payload[-1]["bodyPreviewVersion"] = 1
         if sb.narration_cues:
             scenes_payload[-1]["narrationCues"] = sb.narration_cues
             new_scene_results[str(index)] = {
@@ -580,7 +580,7 @@ def get_generation_status(video_id: UUID, user: CurrentUser, db: Session = Depen
     if job is None:
         raise AppError(404, "JOB_NOT_FOUND", "생성 작업이 없습니다.")
     return GenerationStatusResponse(
-        status=job.status, step=job.step, progress=job.progress,
+        status=job.status, step=preview.display_step(job), progress=job.progress,
         error_code=job.error_code, intro_title=job.intro_title,
     )
 
@@ -599,6 +599,13 @@ def get_generation_result(video_id: UUID, user: CurrentUser, db: Session = Depen
     generation = preview.latest_generation(db, video.id)
     if generation and generation.status == JobStatus.COMPLETED:
         rows = preview.preview_rows(db, generation)
+        if video.body_video_key and preview.is_rendered_body(generation):
+            return GenerationResultResponse(
+                browser_intro=True, preview_generation_id=generation.id,
+                video_url=storage.presigned_url(video.body_video_key), duration_sec=video.duration_sec,
+                suggested_file_name=video.suggested_title or video.title,
+                accident_type_name=video.accident_type.name if video.accident_type else None,
+            )
         if rows:
             final = preview.latest_final(db, generation)
             return GenerationResultResponse(
