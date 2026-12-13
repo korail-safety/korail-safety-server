@@ -11,6 +11,7 @@ from sqlalchemy.dialects.postgresql import insert as pg_insert
 
 from app.ai.openai_client import get_openai_client
 from app.ai.schemas import EXTRACTED_FIELDS_SCHEMA
+from app.ai.source_ocr import ScanLocator
 from app.core import storage
 from app.core.database import SessionLocal
 from app.core.storage import read_bytes
@@ -110,6 +111,19 @@ def _find_source_rects(page: "pdfium.PdfPage", source_text: str) -> list[dict] |
     except Exception:
         return None
     return rects or None
+
+
+def locate_source_rects(pdf, page_no: int, text: str, scans: ScanLocator) -> list[dict] | None:
+    page = pdf[page_no - 1]
+    try:
+        if rects := _find_source_rects(page, text):
+            return rects
+        # Only raster content needs OCR. Ordinary text-only reports keep their native lookup.
+        if next(page.get_objects(filter=[pdfium.raw.FPDF_PAGEOBJ_IMAGE]), None) is not None:
+            return scans.locate(page, page_no, text)
+        return None
+    finally:
+        page.close()
 
 
 def run_analysis(video_id, report_id: int, job_id: int) -> None:
@@ -246,6 +260,7 @@ def run_analysis(video_id, report_id: int, job_id: int) -> None:
                 if video is not None and suggested_title:
                     video.suggested_title = suggested_title[:100]
 
+                scans = ScanLocator()
                 for key, field_enum in FIELD_KEY_MAP.items():
                     item = result[key]
                     sources = (item.get("sources") or [])[:5]
@@ -256,7 +271,7 @@ def run_analysis(video_id, report_id: int, job_id: int) -> None:
                         text = source.get("source_text")
                         if not page or not text or not (1 <= page <= len(pdf)):
                             continue
-                        rects = _find_source_rects(pdf[page - 1], text)
+                        rects = locate_source_rects(pdf, page, text, scans)
                         source_list.append({"page": page, "text": text, "rects": rects})
 
                     first = source_list[0] if source_list else {}
