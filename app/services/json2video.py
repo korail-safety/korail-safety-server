@@ -25,17 +25,39 @@ def intro_scene(title: str) -> dict:
 
 
 def _text(text: str, start: float, duration: float, *, heading: bool) -> dict:
+    width = 760
+    height = 70 if heading else 184
+    padding_x = 24
+    padding_y = 10 if heading else 14
+    paragraphs = [" ".join(p.split()) for p in text.splitlines()]
+    # A Hangul syllable fits in one em. Reserve the padding before wrapping,
+    # and scale down for a long unspaced term or a cue with many lines.
+    for size in range(38, 0, -1):
+        columns = (width - 2 * padding_x) // size
+        wrapper = textwrap.TextWrapper(width=columns, break_long_words=False, break_on_hyphens=False)
+        lines = []
+        for paragraph in paragraphs:
+            lines.extend(wrapper.wrap(paragraph) or [""])
+        text_height = len(lines) * size * 1.25
+        if max(map(len, lines), default=0) <= columns and text_height <= height - 2 * padding_y:
+            break
+    display = escape("\n".join(lines))
+    align = "left" if heading else "center"
+    color = "#0b203a" if heading else "#09111d"
     return {
-        "type": "text", "text": text, "start": start, "duration": duration,
+        "type": "html", "start": start, "duration": duration,
         "position": "custom", "x": 52, "y": 92 if heading else 1176,
-        "width": 760, "height": 70 if heading else 184,
-        "settings": {
-            "font-family": "Noto Sans KR", "font-size": "38px", "font-weight": "700",
-            "color": "#ffffff", "background-color": "#0b203a" if heading else "#09111d",
-            "text-align": "left" if heading else "center", "border-radius": "10px",
-            "horizontal-position": "left" if heading else "center",
-            "word-break": "keep-all",
-        },
+        "width": width, "height": height,
+        "html": (
+            '<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Noto+Sans+KR:wght@700">'
+            # JSON2Video wraps this snippet in its own divs. Only style our two elements.
+            f'<style>.korail-overlay{{position:absolute;top:0;left:0;width:{width}px;height:{height}px;'
+            f'display:flex;align-items:center;justify-content:{"flex-start" if heading else "center"}}}'
+            f'.korail-label{{white-space:pre;box-sizing:border-box;padding:{padding_y}px {padding_x}px;'
+            f'border-radius:10px;background:{color};color:white;text-align:{align};'
+            f'font:700 {size}px/1.25 "Noto Sans KR","Noto Sans CJK KR",sans-serif}}</style>'
+            f'<div class="korail-overlay"><span class="korail-label" lang="ko">{display}</span></div>'
+        ),
     }
 
 

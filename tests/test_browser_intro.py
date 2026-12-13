@@ -53,7 +53,7 @@ class BrowserIntroTest(unittest.TestCase):
             self.assertTrue(video["muted"])
             self.assertEqual(voice["voice"], "fHzGR8qcnsDR2uaj9r16")
             self.assertEqual(voice["model"], "elevenlabs-v4")
-            self.assertEqual(voice["text"], caption["text"])
+            self.assertIn(f'>{voice["text"]}<', caption["html"])
             self.assertEqual(heading["duration"], -2)
 
     def test_parallel_scene_receipts_and_failure_preserve_completed_siblings(self):

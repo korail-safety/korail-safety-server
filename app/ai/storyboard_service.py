@@ -12,7 +12,7 @@ from app.ai.openai_client import get_openai_client
 from app.core import storage
 from app.core.config import settings
 from app.core.database import SessionLocal
-from app.core.video_timing import BODY_SECONDS
+from app.core.video_timing import BODY_SECONDS, CHARS_PER_SECOND
 from app.core.video_sections import SECTIONS
 from app.services.narration import MAX_LINE_SECONDS, MAX_SPEECH_SECONDS, complete_line, fits_speech_budget, plan_line, time_shot
 from app.models.enums import JobStatus, JobType
@@ -169,7 +169,8 @@ def plan_storyboard(client, report):
                 "사고 당시 잘못된 후속 행동을 모범 조치로 구분하지 않는다. 같은 뜻의 질문과 결론을 반복하지 않는다. "
                 "정상 절차와 실제 사고를 구별하고 행동의 시점과 확인 대상이 명확해야 한다. "
                 "확인 장비 약어는 쉬운 우리말로 풀어 읽는다. 각 줄은 한 문장이다. 질문을 넣으면 다음 줄에 답한다.",
-        "시간": f"보통 3문장 합계 70~85자, 전체 낭독 18~22초를 목표로 한다. 대사 합계 한도는 {MAX_SPEECH_SECONDS:g}초, "
+        "시간": f"초당 {CHARS_PER_SECOND}자로 추정하며 보통 3문장 합계 18~22초를 목표로 한다. "
+                f"대사 합계 한도는 {MAX_SPEECH_SECONDS:g}초, "
                 f"한 문장 한도는 {MAX_LINE_SECONDS}초다. 사건, 판단 단서, 예방 행동을 먼저 담고 반복되는 학습 질문은 생략한다.",
         "보고서 분석": report,
     }
