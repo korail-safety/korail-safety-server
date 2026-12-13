@@ -9,7 +9,7 @@ class Settings(BaseSettings):
 
     model_config = SettingsConfigDict(env_file=".env", extra="ignore")
 
-    # 실행 환경: local / production
+    # 실행 환경: local(자동으로 low) / production
     app_env: str = "local"
 
     # PostgreSQL 접속 주소 (SQLAlchemy 형식)
@@ -21,13 +21,32 @@ class Settings(BaseSettings):
     # 회원가입 공용 관리자 코드 (프론트로 절대 내려보내지 않는다)
     admin_signup_code: str = "change-me"
 
+    # OpenAI API 키 (분석 API에서 사용, 프론트로 절대 내려보내지 않는다)
+    openai_api_key: str = ""
+
     # 로그인 토큰 서명 키
     secret_key: str = "change-me"
     # 로그인 유지 시간(분)
-    access_token_expire_minutes: int = 60 * 24 * 7
+    access_token_expire_minutes: int = 60 * 24  # 로그인 유지 1일
 
-    # 업로드 파일 저장 위치 (로컬 디스크). 나중에 S3로 바꿀 수 있게 경로만 DB에 저장
-    upload_dir: str = "storage"
+    # 파일 저장소 (AWS S3). DB에는 S3 키(경로)만 저장한다
+    # 키를 비워 두면 boto3 기본 방식(EC2 IAM 역할 등)으로 인증한다
+    aws_access_key_id: str = ""
+    aws_secret_access_key: str = ""
+    aws_region: str = "ap-southeast-2"
+    s3_bucket: str = ""
+    # 브라우저에 주는 임시 파일 주소(presigned URL) 유효 시간(초)
+    presigned_url_expire_seconds: int = 60 * 60
+
+    # 스캔 PDF의 근거 위치를 읽는 로컬 한국어 OCR 실행 파일
+    tesseract_cmd: str = "tesseract"
+
+    # 보고서 업로드 최대 크기(MB)
+    max_report_size_mb: int = 20
+    #git에 commit 되는 파일이라 .env에 정보 넣어놨음.
+    internal_api_token: str = "change-me"          # ← Make(자동화)
+    make_generation_webhook_url: str = ""          # ← Make(자동화)
+    public_base_url: str = ""                      # ← Make(자동화)
 
     @property
     def is_production(self) -> bool:

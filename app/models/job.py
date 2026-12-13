@@ -12,6 +12,7 @@ from sqlalchemy import (
     String,
     func,
 )
+from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.orm import Mapped, mapped_column
 
 from app.models.base import Base
@@ -33,6 +34,8 @@ class Job(Base):
     id: Mapped[int] = mapped_column(BigInteger, Identity(), primary_key=True)
     video_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("videos.id", ondelete="CASCADE"))
     type: Mapped[JobType] = mapped_column(varchar_enum(JobType, "type"))
+    intro_title: Mapped[str | None] = mapped_column(String(100))
+    scene_index = mapped_column(Integer, nullable=True)
     status: Mapped[JobStatus] = mapped_column(
         varchar_enum(JobStatus, "status"), default=JobStatus.IN_PROGRESS
     )
@@ -41,3 +44,5 @@ class Job(Base):
     progress: Mapped[int | None] = mapped_column(Integer)
     started_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
     finished_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    # {"1": {"status": "COMPLETED", "sceneVideoUrl": "...", "storyboardId": 101}, ...}
+    scene_results: Mapped[dict | None] = mapped_column(JSONB, default=dict)
