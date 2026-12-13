@@ -13,7 +13,7 @@ DB에는 IN_PROGRESS로 남아서 화면은 계속 "진행 중"이고 삭제·�
 """
 
 import logging
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 
 from sqlalchemy import update
 
@@ -27,6 +27,13 @@ logger = logging.getLogger(__name__)
 INTERRUPTED_ERROR_CODES = {
     JobType.ANALYSIS: "E-102",
     JobType.STORYBOARD: "E-201",
+}
+
+STALE_TIMEOUT_MINUTES = 30
+
+TIMEOUT_ERROR_CODES = {
+    JobType.GENERATION: "E-303",
+    JobType.INTRO: "E-304",
 }
 
 
@@ -52,5 +59,32 @@ def fail_interrupted_jobs() -> None:
         # 정리에 실패해도 서버는 켜져야 한다 (DB가 아직 안 떴을 때 등)
         db.rollback()
         logger.exception("끊긴 AI 작업 정리에 실패했습니다.")
+    finally:
+        db.close()
+
+def fail_stale_jobs() -> None:
+    """Make가 멈추거나 콜백을 못 보내서 30분 넘게 IN_PROGRESS로 남은
+    GENERATION/INTRO 작업을 실패로 처리한다."""
+    db = SessionLocal()
+    try:
+        cutoff = datetime.now(UTC) - timedelta(minutes=STALE_TIMEOUT_MINUTES)
+        total = 0
+        for job_type, error_code in TIMEOUT_ERROR_CODES.items():
+            result = db.execute(
+                update(Job)
+                .where(
+                    Job.status == JobStatus.IN_PROGRESS,
+                    Job.type == job_type,
+                    Job.started_at < cutoff,
+                )
+                .values(status=JobStatus.FAILED, error_code=error_code, finished_at=datetime.now(UTC))
+            )
+            total += result.rowcount
+        db.commit()
+        if total:
+            logger.warning("30분 넘게 응답 없는 작업 %d개를 실패로 처리했습니다.", total)
+    except Exception:
+        db.rollback()
+        logger.exception("멈춘 작업 정리에 실패했습니다.")
     finally:
         db.close()

@@ -173,7 +173,7 @@ def generation_callback(payload: GenerationCallbackPayload, db: DbSession):
     job = db.get(Job, payload.generation_id, with_for_update=True)
     if job is None:
         raise HTTPException(404, "job not found")
-    if job.status == JobStatus.COMPLETED:
+    if job.status != JobStatus.IN_PROGRESS:
         return {"ok": True}
     video = db.get(Video, job.video_id)
     completed = payload.status == "COMPLETED"
@@ -217,7 +217,7 @@ def intro_callback(payload: IntroCallbackPayload, db: DbSession):
     job = db.get(Job, payload.generation_id, with_for_update=True)
     if job is None:
         raise HTTPException(404, "job not found")
-    if job.status == JobStatus.COMPLETED:
+    if job.status != JobStatus.IN_PROGRESS:
         return {"ok": True}
     video = db.get(Video, job.video_id)
     if video is None:
