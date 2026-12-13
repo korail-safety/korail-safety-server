@@ -43,7 +43,8 @@ def _text(text: str, start: float, duration: float, *, heading: bool) -> dict:
             break
     display = escape("\n".join(lines))
     align = "left" if heading else "center"
-    color = "#0b203a" if heading else "#09111d"
+    # 구간 제목은 진한 남색, 나레이션 자막은 뒤 화면이 비치도록 반투명 (불투명도 72%)
+    color = "#0b203a" if heading else "rgba(9, 17, 29, 0.72)"
     return {
         "type": "html", "start": start, "duration": duration,
         "position": "custom", "x": 52, "y": 92 if heading else 1176,
@@ -121,8 +122,18 @@ def legacy_heading_elements(description: str, heading: str) -> list[dict]:
     ]
 
 
+# 나레이션이 끝나자마자 다음 장면으로 넘어가거나 영상이 끝나면 뚝 끊겨 보인다.
+# 문장마다 짧게 쉬고, 마지막 문장은 조금 더 길게 마지막 화면을 보여 준다.
+# (합계는 스토리보드 예상 시간의 관찰 시간 OBSERVATION_SECONDS=2.5초와 비슷하게 맞춘다)
+CUT_TAIL_SECONDS = 0.5
+FINAL_TAIL_SECONDS = 1.2
+
+
 def narrated_body_scenes(rows: list[dict], source_durations: dict[str, float]) -> list[dict]:
-    """The voice sets the cut length. Captions and pictures end with it."""
+    """The voice sets the cut length. Captions and pictures end with it.
+
+    목소리에 extra-time을 줘서 그만큼 장면이 길어진다 (장면은 가장 긴 요소에 맞춰 끝나고,
+    영상·자막은 duration -2라 장면 끝까지 유지된다)."""
     cuts = []
     for row in rows:
         source = row["sceneSourceKey"]
@@ -141,12 +152,13 @@ def narrated_body_scenes(rows: list[dict], source_durations: dict[str, float]) -
                          cue.get("section"), row.get("sectionHeading")))
     headings = section_headings([cut[3] for cut in cuts])
     scenes = []
-    for (url, seek, text, _, fallback), heading in zip(cuts, headings):
+    for number, ((url, seek, text, _, fallback), heading) in enumerate(zip(cuts, headings), start=1):
+        tail = FINAL_TAIL_SECONDS if number == len(cuts) else CUT_TAIL_SECONDS
         elements = [
             {"type": "video", "src": url, "seek": seek, "muted": True,
              "duration": -2, "loop": -1, "resize": "contain"},
             {"type": "voice", "model": "elevenlabs-v4", "voice": VOICE_ID,
-             "text": text, "volume": 1, "speed": SPEED},
+             "text": text, "volume": 1, "speed": SPEED, "extra-time": tail},
             _text(text, 0, -2, heading=False),
         ]
         if heading or fallback:
