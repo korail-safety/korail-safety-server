@@ -38,6 +38,9 @@ class Settings(BaseSettings):
     # 브라우저에 주는 임시 파일 주소(presigned URL) 유효 시간(초)
     presigned_url_expire_seconds: int = 60 * 60
 
+    # 스캔 PDF의 근거 위치를 읽는 로컬 한국어 OCR 실행 파일
+    tesseract_cmd: str = "tesseract"
+
     # 보고서 업로드 최대 크기(MB)
     max_report_size_mb: int = 20
     #git에 commit 되는 파일이라 .env에 정보 넣어놨음.
