@@ -7,8 +7,10 @@ from fastapi.middleware.cors import CORSMiddleware
 from app.api.router import api_router
 from app.core.config import settings
 from app.core.errors import register_error_handlers
-from app.services.job_recovery import fail_interrupted_jobs
+from apscheduler.schedulers.background import BackgroundScheduler
+from app.services.job_recovery import fail_interrupted_jobs, fail_stale_jobs
 
+scheduler = BackgroundScheduler()
 
 @asynccontextmanager
 async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
@@ -23,8 +25,10 @@ async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
                 raise RuntimeError(f"{name}이(가) 기본값('change-me')입니다. 배포 전 .env에서 반드시 변경하세요.")
     # 서버가 켜질 때: 재시작으로 끊긴 AI 작업(IN_PROGRESS)을 실패로 바꾼다
     fail_interrupted_jobs()
+    scheduler.add_job(fail_stale_jobs, "interval", minutes=5)
+    scheduler.start()
     yield
-
+    scheduler.shutdown()
 
 app = FastAPI(
     title="Korail Safety API",

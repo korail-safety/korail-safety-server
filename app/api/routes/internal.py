@@ -296,7 +296,7 @@ def generation_callback(payload: GenerationCallbackPayload, db: DbSession, corre
         return intro_callback(payload, db, corrected)
     if job is None or job.type != JobType.GENERATION:
         raise HTTPException(404, "job not found")
-    if job.status in (JobStatus.COMPLETED, JobStatus.FAILED):
+    if job.status != JobStatus.IN_PROGRESS:
         return {"ok": True}
     if corrected and job.step != "FIT_VIDEO":
         return {"ok": True}
@@ -342,7 +342,7 @@ def intro_callback(payload: RenderCallbackPayload, db: DbSession, corrected: boo
     job = db.get(Job, payload.generation_id, with_for_update=True)
     if job is None or job.type != JobType.INTRO:
         raise HTTPException(404, "job not found")
-    if job.status in (JobStatus.COMPLETED, JobStatus.FAILED):
+    if job.status != JobStatus.IN_PROGRESS:
         return {"ok": True}
     if corrected and job.step != "FIT_VIDEO":
         return {"ok": True}
